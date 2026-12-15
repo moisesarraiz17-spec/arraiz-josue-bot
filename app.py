@@ -5,7 +5,7 @@ from flask import Flask, jsonify, render_template_string
 app = Flask(__name__)
 
 SYMBOL = "BTCUSDT"
-FUTURES_BASE = "https://binance.com"
+FUTURES_BASE = "https://fapi.binance.com"
 
 def obtener_datos_binance():
     r5 = requests.get(f"{FUTURES_BASE}/fapi/v1/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 30}, timeout=5).json()
