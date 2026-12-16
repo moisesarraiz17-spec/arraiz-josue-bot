@@ -81,8 +81,8 @@ def obtener_datos_binance(tf="5m"):
     if ESTADO["vela_id"] != open_time_ms:
         ESTADO["vela_id"] = open_time_ms
         ESTADO["tipo"] = "neutro"
-        ESTADO["senal"] = "OBSERVANDO 1M INICIAL (05:00 - 04:00)"
-        ESTADO["detalle"] = "Esperando cierre de primera vela 1M para filtrar ruido inicial..."
+        ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:20)"
+        ESTADO["detalle"] = "Midiendo impulso inicial antes de abrir gatillo Rebote/Retesteo..."
         ESTADO["confirmacion"] = round(open_5m, 2)
         ESTADO["invalidacion"] = round(low_5m, 2)
         ESTADO["modo"] = ""
@@ -102,15 +102,11 @@ def obtener_datos_binance(tf="5m"):
     # === NIVELES RÁPIDOS Y LÍNEAS LATERALES EN 1 MINUTO ===
     res_1m = round(max(float(x[2]) for x in r1[-10:-1]), 2)
     sup_1m = round(min(float(x[3]) for x in r1[-10:-1]), 2)
-    rango_lateral_1m = round(res_1m - sup_1m, 2)
-    en_caja_lateral_1m = rango_lateral_1m <= 55.0
 
     # === PRIMERA VELA DE 1M DENTRO DE LA VELA 5M ACTUAL ===
     v1_inicio = r1[-2] if int(r1[-2][0]) >= open_time_ms else r1[-1]
     o1_ini, h1_ini, l1_ini, c1_ini = float(v1_inicio[1]), float(v1_inicio[2]), float(v1_inicio[3]), float(v1_inicio[4])
-    fuerza_1m_up = c1_ini > o1_ini and (c1_ini - o1_ini) >= (h1_ini - l1_ini) * 0.40
-    fuerza_1m_down = c1_ini < o1_ini and (o1_ini - c1_ini) >= (h1_ini - l1_ini) * 0.40
-    ruido_inicial = (h1_ini - l1_ini) > 0 and abs(c1_ini - o1_ini) < (h1_ini - l1_ini) * 0.25
+    ruido_inicial = (h1_ini - l1_ini) > 0 and abs(c1_ini - o1_ini) < (h1_ini - l1_ini) * 0.08
 
     cierres_5m = [float(x[4]) for x in r5]
     emas_5m = calcular_ema(cierres_5m, 9)
@@ -125,64 +121,59 @@ def obtener_datos_binance(tf="5m"):
 
     max_bid_p, max_bid_q = max(bids_list, key=lambda x: x[1]) if bids_list else (close_5m, 0.0)
     max_ask_p, max_ask_q = max(asks_list, key=lambda x: x[1]) if asks_list else (close_5m, 0.0)
-    cluster_compra_cerca = abs(max_bid_p - max(sup_1m, sup_5m)) <= 35.0 or imbalance >= 54.0
-    cluster_venta_cerca = abs(max_ask_p - min(res_1m, res_5m)) <= 35.0 or imbalance <= 46.0
+    cluster_compra_cerca = abs(max_bid_p - max(sup_1m, sup_5m)) <= 35.0 or imbalance >= 53.0
+    cluster_venta_cerca = abs(max_ask_p - min(res_1m, res_5m)) <= 35.0 or imbalance <= 47.0
 
-    en_ventana_optima = 195 <= restante_seg <= 240
+    en_ventana_optima = 150 <= restante_seg <= 260
     distancia_apertura = abs(close_5m - open_5m)
     pago_saludable = distancia_apertura <= 65.0
 
     zona_soporte = max(sup_5m, sup_15m, sup_1m)
     zona_resistencia = min(res_5m, res_15m, res_1m)
+    cierre_anterior = float(r5[-2][4])
 
-    # === GATILLOS EXPRESIVOS: RESPETO/REBOTE + ROMPIMIENTO LIMPIO DE CAJA 1M/5M ===
+    # === 1. REBOTE EN NIVEL + 2. RETESTEO DE NIVEL ROTO ===
     rebote_up = (
-        low_5m <= zona_soporte + 18.0
+        low_5m <= zona_soporte + 30.0
         and close_5m > open_5m
-        and close_5m > ema9_actual
-        and (fuerza_1m_up or close_5m > c1_ini)
-        and cluster_compra_cerca
-        and delta_actual > 0
+        and close_5m >= ema9_actual - 6.0
+        and (cluster_compra_cerca or delta_actual > 0.2)
     )
-    ruptura_up = (
-        (en_caja_lateral_1m or open_5m <= res_1m)
-        and close_5m > res_1m + 5.0
+    retesteo_up = (
+        cierre_anterior > res_1m
+        and low_5m <= res_1m + 12.0
+        and close_5m > res_1m
         and close_5m > ema9_actual
-        and fuerza_1m_up
-        and cluster_compra_cerca
-        and delta_actual > 1.2
+        and (cluster_compra_cerca or delta_actual > 0.2)
     )
 
     rebote_down = (
-        high_5m >= zona_resistencia - 18.0
+        high_5m >= zona_resistencia - 30.0
         and close_5m < open_5m
-        and close_5m < ema9_actual
-        and (fuerza_1m_down or close_5m < c1_ini)
-        and cluster_venta_cerca
-        and delta_actual < 0
+        and close_5m <= ema9_actual + 6.0
+        and (cluster_venta_cerca or delta_actual < -0.2)
     )
-    ruptura_down = (
-        (en_caja_lateral_1m or open_5m >= sup_1m)
-        and close_5m < sup_1m - 5.0
+    retesteo_down = (
+        cierre_anterior < sup_1m
+        and high_5m >= sup_1m - 12.0
+        and close_5m < sup_1m
         and close_5m < ema9_actual
-        and fuerza_1m_down
-        and cluster_venta_cerca
-        and delta_actual < -1.2
+        and (cluster_venta_cerca or delta_actual < -0.2)
     )
 
-    preaviso = "Sin prealerta temprana activa. Evaluando estructura 1M/5M + EMA 9 + Clusters."
+    preaviso = "Sin prealerta temprana activa. Evaluando Rebote o Retesteo 1M/5M + EMA 9."
 
     if ESTADO["tipo"] == "neutro":
         if en_ventana_optima and ruido_inicial:
             ESTADO["senal"] = "RUIDO / MECHA INICIAL (DESCARTADA)"
-            ESTADO["detalle"] = "Primera vela 1M indecisa o rompimiento falso; protegemos capital."
-            preaviso = "⚠️ Ruido inicial detectado en 1M. Se descarta esta vela para evitar entrada falsa."
+            ESTADO["detalle"] = "Primera vela 1M indecisa (Doji); protegemos capital."
+            preaviso = "⚠️ Ruido inicial detectado en 1M. Se descarta esta vela."
         elif en_ventana_optima and not pago_saludable:
             ESTADO["senal"] = "MOVIMIENTO AVANZADO (NO ENTRAR)"
             ESTADO["detalle"] = f"Precio alejado {round(distancia_apertura,1)} USD de apertura; pago reducido."
-            preaviso = "⚠️ Precio escapado de la apertura. Esperando próxima vela para pago completo."
-        elif en_ventana_optima and (rebote_up or ruptura_up):
-            modo = "Rebote 1M/5M" if rebote_up else "Ruptura Expresiva 1M"
+            preaviso = "⚠️ Precio escapado de la apertura. Esperando próxima vela."
+        elif en_ventana_optima and (rebote_up or retesteo_up):
+            modo = "Rebote Soporte" if rebote_up else "Retesteo Alcista 1M"
             ESTADO["tipo"] = "up"
             ESTADO["modo"] = modo
             ESTADO["senal"] = f"ENTRADA UP • {modo.upper()}"
@@ -194,8 +185,8 @@ def obtener_datos_binance(tf="5m"):
             if not ESTADO["telegram_enviado"]:
                 ESTADO["telegram_enviado"] = True
                 registrar_aviso(f"Señal 5m • {modo}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Bids: {imbalance}%", enviar_tg=True)
-        elif en_ventana_optima and (rebote_down or ruptura_down):
-            modo = "Rebote 1M/5M" if rebote_down else "Ruptura Expresiva 1M"
+        elif en_ventana_optima and (rebote_down or retesteo_down):
+            modo = "Rebote Resistencia" if rebote_down else "Retesteo Bajista 1M"
             ESTADO["tipo"] = "down"
             ESTADO["modo"] = modo
             ESTADO["senal"] = f"ENTRADA DOWN • {modo.upper()}"
@@ -208,21 +199,21 @@ def obtener_datos_binance(tf="5m"):
                 ESTADO["telegram_enviado"] = True
                 registrar_aviso(f"Señal 5m • {modo}", "down", f"ENTRADA DOWN @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Asks: {round(100-imbalance,1)}%", enviar_tg=True)
         else:
-            if restante_seg > 240:
-                ESTADO["senal"] = "OBSERVANDO VELA 1M (05:00 - 04:00)"
-                ESTADO["detalle"] = "Esperando cierre de 1M para confirmar fuerza real y filtrar ruido..."
-                preaviso = "🟡 PREAVISO 1M: Midiendo primera vela de 1M y presión del libro antes de abrir gatillo."
+            if restante_seg > 260:
+                ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:20)"
+                ESTADO["detalle"] = "Midiendo impulso inicial antes de abrir gatillo Rebote/Retesteo..."
+                preaviso = "🟡 PREAVISO 1M: Midiendo arranque inicial y niveles antes de abrir gatillo."
             elif en_ventana_optima:
-                ESTADO["senal"] = "VENTANA EXPRESIVA ACTIVA (04:00 - 03:15)"
-                ESTADO["detalle"] = f"Caja 1M: {sup_1m} - {res_1m} | Buscando EMA 9 + Cluster + Delta..."
-                if close_5m > ema9_actual and low_5m <= zona_soporte + 25.0:
-                    preaviso = "🟡 PREAVISO ALCISTA: Precio sobre EMA 9 testeando soporte 1M/5M con apoyo comprador."
-                elif close_5m < ema9_actual and high_5m >= zona_resistencia - 25.0:
-                    preaviso = "🟡 PREAVISO BAJISTA: Precio bajo EMA 9 testeando resistencia 1M/5M con presión vendedora."
+                ESTADO["senal"] = "VENTANA ACTIVA (04:20 - 02:30)"
+                ESTADO["detalle"] = f"Nivel 1M: {sup_1m} - {res_1m} | Buscando Rebote o Retesteo + EMA 9..."
+                if close_5m >= ema9_actual and low_5m <= zona_soporte + 35.0:
+                    preaviso = "🟡 PREAVISO ALCISTA: Precio testeando soporte/retesteo 1M con apoyo comprador."
+                elif close_5m <= ema9_actual and high_5m >= zona_resistencia - 35.0:
+                    preaviso = "🟡 PREAVISO BAJISTA: Precio testeando resistencia/retesteo 1M con presión vendedora."
             else:
                 ESTADO["senal"] = "VENTANA CERRADA • ESPERANDO NUEVA VELA"
-                ESTADO["detalle"] = "Protegiendo pago óptimo: no entramos después de 03:15."
-                preaviso = "🔒 Ventana temprana cerrada (después de 03:15). Preparando siguiente vela."
+                ESTADO["detalle"] = "Protegiendo pago óptimo: no entramos después de 02:30."
+                preaviso = "🔒 Ventana temprana cerrada (después de 02:30). Preparando siguiente vela."
     else:
         preaviso = f"🔒 SEÑAL FIJADA EN ESTA VELA ({ESTADO['modo']}). No parpadea ni se borra."
         if ESTADO["tipo"] == "up":
@@ -290,7 +281,10 @@ HTML_PANEL = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ARRAIZ • MOISÉS PRO</title>
-<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></scr'+'ipt>');
+</script>
+
 <style>
   * { box-sizing:border-box; }
   body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:12px; }
@@ -324,7 +318,7 @@ HTML_PANEL = """<!DOCTYPE html>
 <body>
   <div class="header">
     <div><span class="badge">AM PRO</span> <strong>ARRAIZ • MOISÉS PRO</strong></div>
-    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:00 - 03:15</div></div>
+    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:20 - 02:30</div></div>
   </div>
   <div class="card precio-row">
     <div><div class="lbl">BTCUSDT.P EN VIVO</div><div id="precio" class="precio">--</div></div>
@@ -418,23 +412,21 @@ async function probarTelegram() {
 function dibujarLineas(d) {
   lineasPrecio.forEach(l => candleSeries.removePriceLine(l));
   lineasPrecio = [];
-  if (mostrarNiveles) {
-    const niveles = [
-      { price: d.res_15m, color: '#F1C40F', lineWidth: 2, lineStyle: 0, title: 'RES 15M' },
-      { price: d.sup_15m, color: '#F1C40F', lineWidth: 2, lineStyle: 0, title: 'SUP 15M' },
-      { price: d.res_5m, color: '#1F618D', lineWidth: 2, lineStyle: 2, title: 'RES 5M' },
-      { price: d.sup_5m, color: '#1F618D', lineWidth: 2, lineStyle: 2, title: 'SUP 5M' },
-      { price: d.res_1m, color: '#00E5FF', lineWidth: 1, lineStyle: 2, title: 'RES 1M' },
-      { price: d.sup_1m, color: '#00E5FF', lineWidth: 1, lineStyle: 2, title: 'SUP 1M' },
-      { price: d.open_5m, color: '#ffffff', lineWidth: 1, lineStyle: 1, title: 'APERTURA' }
-    ];
-    if (d.tipo === 'up' || d.tipo === 'down') {
-      niveles.push({ price: d.confirmacion, color: '#e3b341', lineWidth: 2, lineStyle: 0, title: 'CONFIRMACIÓN' });
-      niveles.push({ price: d.invalidacion, color: '#ff7b72', lineWidth: 2, lineStyle: 2, title: 'INVALIDACIÓN' });
-    }
-    niveles.forEach(n => { if (n.price) lineasPrecio.push(candleSeries.createPriceLine(n)); });
+  if (!mostrarNiveles) return;
+  const niveles = [
+    { price: d.res_15m, color: '#F1C40F', lineWidth: 2, lineStyle: 0, title: 'RES 15M' },
+    { price: d.sup_15m, color: '#F1C40F', lineWidth: 2, lineStyle: 0, title: 'SUP 15M' },
+    { price: d.res_5m, color: '#1F618D', lineWidth: 2, lineStyle: 2, title: 'RES 5M' },
+    { price: d.sup_5m, color: '#1F618D', lineWidth: 2, lineStyle: 2, title: 'SUP 5M' },
+    { price: d.res_1m, color: '#00E5FF', lineWidth: 1, lineStyle: 3, title: 'RES 1M' },
+    { price: d.sup_1m, color: '#00E5FF', lineWidth: 1, lineStyle: 3, title: 'SUP 1M' },
+    { price: d.open_5m, color: '#ffffff', lineWidth: 1, lineStyle: 1, title: 'APERTURA' }
+  ];
+  if (d.tipo === 'up' || d.tipo === 'down') {
+    niveles.push({ price: d.confirmacion, color: '#e3b341', lineWidth: 2, lineStyle: 0, title: 'CONFIRMACIÓN' });
+    niveles.push({ price: d.invalidacion, color: '#ff7b72', lineWidth: 2, lineStyle: 2, title: 'INVALIDACIÓN' });
   }
-  if (typeof window.renderProyector === 'function') window.renderProyector(d);
+  niveles.forEach(n => { if (n.price) lineasPrecio.push(candleSeries.createPriceLine(n)); });
 }
 
 async function actualizar() {
@@ -447,7 +439,7 @@ async function actualizar() {
     document.getElementById('ema9').innerText = d.ema9.toFixed(1);
     document.getElementById('reloj').innerText = d.reloj;
     const winTag = document.getElementById('winTag');
-    winTag.innerText = d.en_ventana ? '🟢 VENTANA EXPRESIVA ACTIVA' : 'VENTANA 04:00 - 03:15';
+    winTag.innerText = d.en_ventana ? '🟢 VENTANA ÓPTIMA ACTIVA' : 'VENTANA 04:20 - 02:30';
     winTag.style.color = d.en_ventana ? '#3fb950' : '#8b949e';
     document.getElementById('conf').innerText = d.confirmacion ? d.confirmacion.toFixed(1) : '--';
     document.getElementById('inval').innerText = d.invalidacion ? d.invalidacion.toFixed(1) : '--';
@@ -476,6 +468,7 @@ async function actualizar() {
     }
   } catch (e) {}
 }
+
 window.addEventListener('resize', () => {
   chart.applyOptions({ width: document.getElementById('chart-wrap').clientWidth });
   deltaChart.applyOptions({ width: document.getElementById('delta-wrap').clientWidth });
@@ -483,9 +476,18 @@ window.addEventListener('resize', () => {
 setInterval(actualizar, 2000);
 actualizar();
 </script>
+</body>
+</html>"""
+
+# === PROYECTOR AMARILLO PUNTEADO A 1 VELA UNIFICADO CON EL BOT ===
+HTML_PROYECTOR_EXTRA = """
 <style>
   #chart-wrap { position: relative; }
-  #proyector-box { position: absolute; display: none; pointer-events: none; border: 1.5px dashed #F1C40F; background: rgba(241, 196, 15, 0.14); box-sizing: border-box; z-index: 15; border-radius: 2px; }
+  #proyector-box {
+    position: absolute; display: none; pointer-events: none;
+    border: 1.5px dashed #F1C40F; background: rgba(241, 196, 15, 0.14);
+    box-sizing: border-box; z-index: 15; border-radius: 2px;
+  }
 </style>
 <script>
 (function() {
@@ -495,8 +497,8 @@ actualizar();
   box.id = 'proyector-box';
   wrap.appendChild(box);
   let ultDatos = null;
-  window.renderProyector = function(d) {
-    if (d) ultDatos = d;
+
+  function renderProyector() {
     if (!ultDatos || (ultDatos.tipo !== 'up' && ultDatos.tipo !== 'down') || !ultDatos.velas || !ultDatos.velas.length) {
       box.style.display = 'none';
       return;
@@ -506,10 +508,12 @@ actualizar();
     const pMeta = ultDatos.tipo === 'up'
       ? (ultDatos.res_15m > pOpen ? ultDatos.res_15m : (ultDatos.res_5m > pOpen ? ultDatos.res_5m : pOpen + 60))
       : (ultDatos.sup_15m < pOpen ? ultDatos.sup_15m : (ultDatos.sup_5m < pOpen ? ultDatos.sup_5m : pOpen - 60));
+
     const y1 = candleSeries.priceToCoordinate(Math.max(pOpen, pMeta));
     const y2 = candleSeries.priceToCoordinate(Math.min(pOpen, pMeta));
     const x1 = chart.timeScale().timeToCoordinate(v.time);
     if (y1 === null || y2 === null || x1 === null) { box.style.display = 'none'; return; }
+
     let ancho = 26;
     if (ultDatos.velas.length >= 2) {
       const xPrev = chart.timeScale().timeToCoordinate(ultDatos.velas[ultDatos.velas.length - 2].time);
@@ -520,12 +524,31 @@ actualizar();
     box.style.width = ancho + 'px';
     box.style.top = y1 + 'px';
     box.style.height = Math.max(6, y2 - y1) + 'px';
+  }
+
+  const origDibujar = dibujarLineas;
+  dibujarLineas = function(d) {
+    ultDatos = d;
+    origDibujar(d);
+    renderProyector();
   };
-  chart.timeScale().subscribeVisibleLogicalRangeChange(() => window.renderProyector());
+  chart.timeScale().subscribeVisibleLogicalRangeChange(renderProyector);
 })();
 </script>
-</body>
-</html>"""
+"""
+HTML_PANEL = HTML_PANEL.replace("</body>", HTML_PROYECTOR_EXTRA + "\n</body>")
+
+# === MOTOR AUTÓNOMO 24/7 EN SEGUNDO PLANO ===
+import threading
+def vigia_autonomo_24_7():
+    while True:
+        try:
+            obtener_datos_binance("5m")
+        except Exception:
+            pass
+        time.sleep(3)
+
+threading.Thread(target=vigia_autonomo_24_7, daemon=True).start()
 
 @app.route("/")
 def index():
@@ -543,23 +566,8 @@ def api_datos():
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Motor 1M/5M + Clusters) listo.", enviar_tg=True)
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Rebote/Retesteo + 24/7) activo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
-
-import threading, urllib.request
-
-def motor_24_7():
-    time.sleep(10)
-    port = os.environ.get("PORT", "5000")
-    url = f"http://127.0.0.1:{port}/api/datos?tf=5m"
-    while True:
-        try:
-            urllib.request.urlopen(url, timeout=6)
-        except Exception:
-            pass
-        time.sleep(3)
-
-threading.Thread(target=motor_24_7, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
