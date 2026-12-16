@@ -439,6 +439,91 @@ def api_test_tg():
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
     registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO listo para enviar señales en vivo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
+# --- BLOQUE EXTRA: PROYECTOR AMARILLO PUNTEADO + NIVELES 15M AMARILLO / 5M AZUL OSCURO ---
+HTML_PROYECTOR_EXTRA = """
+<style>
+  #chart-wrap { position: relative; }
+  #proyector-box {
+    position: absolute;
+    display: none;
+    pointer-events: none;
+    border: 1.5px dashed #F1C40F;
+    background: rgba(241, 196, 15, 0.14);
+    box-sizing: border-box;
+    z-index: 15;
+    border-radius: 2px;
+  }
+</style>
+<script>
+(function() {
+  const wrap = document.getElementById('chart-wrap');
+  if (!wrap) return;
+  const box = document.createElement('div');
+  box.id = 'proyector-box';
+  wrap.appendChild(box);
+
+  let ultDatos = null;
+
+  function renderProyector() {
+    if (!ultDatos || (ultDatos.tipo !== 'up' && ultDatos.tipo !== 'down') || !ultDatos.velas || !ultDatos.velas.length) {
+      box.style.display = 'none';
+      return;
+    }
+    const v = ultDatos.velas[ultDatos.velas.length - 1];
+    const pOpen = ultDatos.confirmacion || v.open;
+    const pMeta = ultDatos.tipo === 'up'
+      ? (ultDatos.res_15m > pOpen ? ultDatos.res_15m : (ultDatos.res_5m > pOpen ? ultDatos.res_5m : pOpen + 60))
+      : (ultDatos.sup_15m < pOpen ? ultDatos.sup_15m : (ultDatos.sup_5m < pOpen ? ultDatos.sup_5m : pOpen - 60));
+
+    const y1 = candleSeries.priceToCoordinate(Math.max(pOpen, pMeta));
+    const y2 = candleSeries.priceToCoordinate(Math.min(pOpen, pMeta));
+    const x1 = chart.timeScale().timeToCoordinate(v.time);
+
+    if (y1 === null || y2 === null || x1 === null) {
+      box.style.display = 'none';
+      return;
+    }
+
+    let ancho = 26;
+    if (ultDatos.velas.length >= 2) {
+      const xPrev = chart.timeScale().timeToCoordinate(ultDatos.velas[ultDatos.velas.length - 2].time);
+      if (xPrev !== null && x1 > xPrev) ancho = Math.max(14, (x1 - xPrev) * 0.92);
+    }
+
+    box.style.display = 'block';
+    box.style.left = (x1 - ancho / 2) + 'px';
+    box.style.width = ancho + 'px';
+    box.style.top = y1 + 'px';
+    box.style.height = Math.max(6, y2 - y1) + 'px';
+  }
+
+  dibujarLineas = function(d) {
+    ultDatos = d;
+    lineasPrecio.forEach(l => candleSeries.removePriceLine(l));
+    lineasPrecio = [];
+    if (mostrarNiveles) {
+      const niveles = [
+        { price: d.res_15m, color: '#F1C40F', lineWidth: 2, lineStyle: 0, title: 'RES 15M' },
+        { price: d.sup_15m, color: '#F1C40F', lineWidth: 2, lineStyle: 0, title: 'SUP 15M' },
+        { price: d.res_5m, color: '#1F618D', lineWidth: 2, lineStyle: 2, title: 'RES 5M' },
+        { price: d.sup_5m, color: '#1F618D', lineWidth: 2, lineStyle: 2, title: 'SUP 5M' },
+        { price: d.open_5m, color: '#ffffff', lineWidth: 1, lineStyle: 1, title: 'APERTURA' }
+      ];
+      if (d.tipo === 'up' || d.tipo === 'down') {
+        niveles.push({ price: d.confirmacion, color: '#e3b341', lineWidth: 2, lineStyle: 0, title: 'CONFIRMACIÓN' });
+        niveles.push({ price: d.invalidacion, color: '#ff7b72', lineWidth: 2, lineStyle: 2, title: 'INVALIDACIÓN' });
+      }
+      niveles.forEach(n => { if (n.price) lineasPrecio.push(candleSeries.createPriceLine(n)); });
+    }
+    renderProyector();
+  };
+
+  chart.timeScale().subscribeVisibleLogicalRangeChange(renderProyector);
+})();
+</script>
+"""
+
+HTML_PANEL = HTML_PANEL.replace("</body>", HTML_PROYECTOR_EXTRA + "\n</body>")
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
