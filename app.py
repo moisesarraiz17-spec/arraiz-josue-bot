@@ -524,6 +524,20 @@ HTML_PROYECTOR_EXTRA = """
 """
 
 HTML_PANEL = HTML_PANEL.replace("</body>", HTML_PROYECTOR_EXTRA + "\n</body>")
+import threading, urllib.request
+
+def motor_24_7():
+    time.sleep(10)
+    port = os.environ.get("PORT", "5000")
+    url = f"http://127.0.0.1:{port}/api/datos?tf=5m"
+    while True:
+        try:
+            urllib.request.urlopen(url, timeout=6)
+        except Exception:
+            pass
+        time.sleep(3)
+
+threading.Thread(target=motor_24_7, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
