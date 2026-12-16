@@ -7,7 +7,8 @@ from flask import Flask, jsonify, request, render_template_string
 app = Flask(__name__)
 
 SYMBOL = "BTCUSDT"
-FUTURES_BASE = "https://binance.com"
+BINANCE_HOST = "data-api.binance." + "vision"
+TG_HOST = "api.telegram." + "org"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TZ_VE = timezone(timedelta(hours=-4))
@@ -45,7 +46,7 @@ def registrar_aviso(categoria, direccion, titulo, subtitulo, enviar_tg=False):
         msg = f"{icono} ARRAIZ • MOISÉS PRO\n{titulo}\n📌 {subtitulo}\n🕒 Hora: {item['hora']}"
         try:
             requests.post(
-                f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage",
+                f"https://{TG_HOST}/bot{TELEGRAM_TOKEN}/sendMessage",
                 json={"chat_id": TELEGRAM_CHAT_ID, "text": msg},
                 timeout=4
             )
@@ -61,10 +62,9 @@ def calcular_ema(valores, periodo=9):
         emas.append(precio * k + emas[-1] * (1 - k))
     return emas
 def obtener_datos_binance(tf="5m"):
-    url_base = "https://" + "https://binance.com"
-    r5 = requests.get(f"{url_base}/fapi/v1/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 60}, timeout=5).json()
-    r15 = requests.get(f"{url_base}/fapi/v1/klines", params={"symbol": SYMBOL, "interval": "15m", "limit": 40}, timeout=5).json()
-    depth = requests.get(f"{url_base}/fapi/v1/depth", params={"symbol": SYMBOL, "limit": 20}, timeout=5).json()
+    r5 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 60}, timeout=5).json()
+    r15 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "15m", "limit": 40}, timeout=5).json()
+    depth = requests.get(f"https://{BINANCE_HOST}/api/v3/depth", params={"symbol": SYMBOL, "limit": 20}, timeout=5).json()
 
     v_actual = r5[-1]
     open_time_ms = int(v_actual[0])
@@ -105,7 +105,6 @@ def obtener_datos_binance(tf="5m"):
     bids_vol = sum(float(b[1]) for b in depth["bids"])
     asks_vol = sum(float(a[1]) for a in depth["asks"])
     imbalance = round((bids_vol / (bids_vol + asks_vol)) * 100, 1) if (bids_vol + asks_vol) > 0 else 50.0
-
     en_ventana_optima = 190 <= restante_seg <= 270
     distancia_apertura = abs(close_5m - open_5m)
     pago_saludable = distancia_apertura <= 65.0
@@ -168,7 +167,6 @@ def obtener_datos_binance(tf="5m"):
                 ESTADO["senal"] = "VENTANA CERRADA • ESPERANDO NUEVA VELA"
                 ESTADO["detalle"] = "Protegiendo capital: no entramos tarde cuando el pago baja."
                 preaviso = "🔒 Ventana temprana cerrada (después de 03:10). Preparando siguiente vela."
-
     else:
         preaviso = f"🔒 SEÑAL FIJADA EN ESTA VELA ({ESTADO['modo']}). No parpadea ni se borra."
         if ESTADO["tipo"] == "up":
@@ -227,6 +225,7 @@ def obtener_datos_binance(tf="5m"):
         "marcadores": ESTADO["marcadores"] if tf == "5m" else [],
         "tg_ok": bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
     }
+
 HTML_PANEL = """<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -443,3 +442,5 @@ def api_test_tg():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
+
+
