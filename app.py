@@ -214,7 +214,7 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
             with LOCK_TG:
                if not ESTADO["telegram_enviado"]:
-                ESTADO["telegram_enviado"] = True.   
+                ESTADO["telegram_enviado"] = True   
                 registrar_aviso(f"Señal 5m • {modo}", "down", f"ENTRADA DOWN @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Asks: {round(100-imbalance,1)}%", enviar_tg=True)
         else:
             if restante_seg > 260:
