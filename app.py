@@ -212,7 +212,7 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["detalle"] = f"{modo} + EMA9 ({ema9_actual}) + Cluster Ask {max_ask_p} + Delta {delta_actual}"
             ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "aboveBar", "color": "#ff7b72", "shape": "arrowDown", "text": "DOWN"})
             ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
-           with LOCK_TG:
+            with LOCK_TG:
                if not ESTADO["telegram_enviado"]:
                 ESTADO["telegram_enviado"] = True.   
                 registrar_aviso(f"Señal 5m • {modo}", "down", f"ENTRADA DOWN @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Asks: {round(100-imbalance,1)}%", enviar_tg=True)
