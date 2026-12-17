@@ -87,6 +87,9 @@ def obtener_datos_binance(tf="5m"):
             gano = (cierre_vela_operada > ESTADO["confirmacion"]) if ESTADO["tipo"] == "up" else (cierre_vela_operada < ESTADO["confirmacion"])
             dif_pts = round(abs(cierre_vela_operada - ESTADO["confirmacion"]), 2)
             res_txt = f"✅ PROFIT (+{dif_pts} USD)" if gano else f"❌ LOSS (-{dif_pts} USD)"
+            if ESTADO["marcadores"]:
+                ESTADO["marcadores"][-1]["text"] += " ✅" if gano else " ❌"
+
             registrar_aviso(
                 "Cierre de Operación 5m",
                 "up" if gano else "down",
@@ -152,7 +155,7 @@ def obtener_datos_binance(tf="5m"):
     rebote_up = (
         low_5m <= zona_soporte + 30.0
         and close_5m > open_5m
-        and close_5m >= ema9_actual - 6.0
+        and close_5m > ema9_actual
         and imbalance >= 52.0
         and (cluster_compra_cerca or delta_actual > 0.2)
     )
@@ -168,7 +171,7 @@ def obtener_datos_binance(tf="5m"):
     rebote_down = (
         high_5m >= zona_resistencia - 30.0
         and close_5m < open_5m
-        and close_5m <= ema9_actual + 6.0
+        and close_5m < ema9_actual
         and imbalance <= 48.0
         and (cluster_venta_cerca or delta_actual < -0.2)
     )
@@ -293,7 +296,7 @@ def obtener_datos_binance(tf="5m"):
         "velas": velas,
         "ema_serie": ema_serie,
         "deltas": deltas,
-        "marcadores": ESTADO["marcadores"] if tf == "5m" else [],
+        "marcadores": ESTADO["marcadores"],
         "tg_ok": bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
     }
 
