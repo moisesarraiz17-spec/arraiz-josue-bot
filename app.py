@@ -153,11 +153,9 @@ def obtener_datos_binance(tf="5m"):
 
     # === 1. REBOTE EN NIVEL + 2. RETESTEO DE NIVEL ROTO ===
     rebote_up = (
-        low_5m <= zona_soporte + 30.0
-        and close_5m > open_5m
-        and close_5m > ema9_actual
-        and imbalance >= 52.0
-        and (cluster_compra_cerca or delta_actual > 0.2)
+        (close_5m - open_5m) >= 12.0
+        and delta_actual > 1.2
+        and imbalance >= 38.0
     )
     retesteo_up = (
         cierre_anterior > res_1m
@@ -169,11 +167,9 @@ def obtener_datos_binance(tf="5m"):
     )
 
     rebote_down = (
-        high_5m >= zona_resistencia - 30.0
-        and close_5m < open_5m
-        and close_5m < ema9_actual
-        and imbalance <= 48.0
-        and (cluster_venta_cerca or delta_actual < -0.2)
+        (open_5m - close_5m) >= 12.0
+        and delta_actual < -1.2
+        and imbalance <= 62.0
     )
     retesteo_down = (
         cierre_anterior < sup_1m
