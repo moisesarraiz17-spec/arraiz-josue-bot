@@ -153,6 +153,7 @@ def obtener_datos_binance(tf="5m"):
         low_5m <= zona_soporte + 30.0
         and close_5m > open_5m
         and close_5m >= ema9_actual - 6.0
+        and imbalance >= 52.0
         and (cluster_compra_cerca or delta_actual > 0.2)
     )
     retesteo_up = (
@@ -160,6 +161,7 @@ def obtener_datos_binance(tf="5m"):
         and low_5m <= res_1m + 12.0
         and close_5m > res_1m
         and close_5m > ema9_actual
+        and imbalance >= 52.0
         and (cluster_compra_cerca or delta_actual > 0.2)
     )
 
@@ -167,6 +169,7 @@ def obtener_datos_binance(tf="5m"):
         high_5m >= zona_resistencia - 30.0
         and close_5m < open_5m
         and close_5m <= ema9_actual + 6.0
+        and imbalance <= 48.0
         and (cluster_venta_cerca or delta_actual < -0.2)
     )
     retesteo_down = (
@@ -174,6 +177,7 @@ def obtener_datos_binance(tf="5m"):
         and high_5m >= sup_1m - 12.0
         and close_5m < sup_1m
         and close_5m < ema9_actual
+        and imbalance <= 48.0
         and (cluster_venta_cerca or delta_actual < -0.2)
     )
 
