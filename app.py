@@ -2,6 +2,9 @@ import os
 import time
 from datetime import datetime, timezone, timedelta
 import requests
+import threading
+LOCK_TG = threading.Lock()
+
 from flask import Flask, jsonify, request, render_template_string
 
 app = Flask(__name__)
@@ -79,6 +82,19 @@ def obtener_datos_binance(tf="5m"):
     delta_actual = round(vol_compra - vol_venta, 2)
 
     if ESTADO["vela_id"] != open_time_ms:
+                if ESTADO["vela_id"] is not None and ESTADO["tipo"] in ("up", "down") and ESTADO["confirmacion"] is not None:
+            cierre_vela_operada = float(r5[-2][4])
+            gano = (cierre_vela_operada > ESTADO["confirmacion"]) if ESTADO["tipo"] == "up" else (cierre_vela_operada < ESTADO["confirmacion"])
+            dif_pts = round(abs(cierre_vela_operada - ESTADO["confirmacion"]), 2)
+            res_txt = f"✅ PROFIT (+{dif_pts} USD)" if gano else f"❌ LOSS (-{dif_pts} USD)"
+            registrar_aviso(
+                "Cierre de Operación 5m",
+                "up" if gano else "down",
+                f"RESULTADO: {res_txt}",
+                f"Entrada: {ESTADO['confirmacion']} -> Cierre: {cierre_vela_operada} ({ESTADO['modo']})",
+                enviar_tg=True
+            )
+
         ESTADO["vela_id"] = open_time_ms
         ESTADO["tipo"] = "neutro"
         ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:20)"
@@ -121,8 +137,8 @@ def obtener_datos_binance(tf="5m"):
 
     max_bid_p, max_bid_q = max(bids_list, key=lambda x: x[1]) if bids_list else (close_5m, 0.0)
     max_ask_p, max_ask_q = max(asks_list, key=lambda x: x[1]) if asks_list else (close_5m, 0.0)
-    cluster_compra_cerca = abs(max_bid_p - max(sup_1m, sup_5m)) <= 35.0 or imbalance >= 53.0
-    cluster_venta_cerca = abs(max_ask_p - min(res_1m, res_5m)) <= 35.0 or imbalance <= 47.0
+    cluster_compra_cerca = abs(max_bid_p - max(sup_1m, sup_5m)) <= 35.0 and imbalance >= 52.0
+    cluster_venta_cerca = abs(max_ask_p - min(res_1m, res_5m)) <= 35.0 and imbalance <= 48.0
 
     en_ventana_optima = 150 <= restante_seg <= 260
     distancia_apertura = abs(close_5m - open_5m)
@@ -182,7 +198,8 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["detalle"] = f"{modo} + EMA9 ({ema9_actual}) + Cluster Bid {max_bid_p} + Delta {delta_actual}"
             ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "belowBar", "color": "#3fb950", "shape": "arrowUp", "text": "UP"})
             ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
-            if not ESTADO["telegram_enviado"]:
+            with LOCK_TG:
+                if not ESTADO["telegram_enviado"]:    
                 ESTADO["telegram_enviado"] = True
                 registrar_aviso(f"Señal 5m • {modo}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Bids: {imbalance}%", enviar_tg=True)
         elif en_ventana_optima and (rebote_down or retesteo_down):
@@ -195,8 +212,9 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["detalle"] = f"{modo} + EMA9 ({ema9_actual}) + Cluster Ask {max_ask_p} + Delta {delta_actual}"
             ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "aboveBar", "color": "#ff7b72", "shape": "arrowDown", "text": "DOWN"})
             ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
-            if not ESTADO["telegram_enviado"]:
-                ESTADO["telegram_enviado"] = True
+           with LOCK_TG:
+               if not ESTADO["telegram_enviado"]:
+                ESTADO["telegram_enviado"] = True.   
                 registrar_aviso(f"Señal 5m • {modo}", "down", f"ENTRADA DOWN @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Asks: {round(100-imbalance,1)}%", enviar_tg=True)
         else:
             if restante_seg > 260:
