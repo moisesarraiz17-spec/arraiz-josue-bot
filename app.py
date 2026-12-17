@@ -201,7 +201,7 @@ def obtener_datos_binance(tf="5m"):
             with LOCK_TG:
                 if not ESTADO["telegram_enviado"]:    
                     ESTADO["telegram_enviado"] = True
-                      registrar_aviso(f"Señal 5m • {modo}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Bids: {imbalance}%", enviar_tg=True)
+                    registrar_aviso(f"Señal 5m • {modo}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Bids: {imbalance}%", enviar_tg=True)
         elif en_ventana_optima and (rebote_down or retesteo_down):
             modo = "Rebote Resistencia" if rebote_down else "Retesteo Bajista 1M"
             ESTADO["tipo"] = "down"
