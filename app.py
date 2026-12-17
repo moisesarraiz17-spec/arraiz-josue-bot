@@ -82,7 +82,7 @@ def obtener_datos_binance(tf="5m"):
     delta_actual = round(vol_compra - vol_venta, 2)
 
     if ESTADO["vela_id"] != open_time_ms:
-                if ESTADO["vela_id"] is not None and ESTADO["tipo"] in ("up", "down") and ESTADO["confirmacion"] is not None:
+        if ESTADO["vela_id"] is not None and ESTADO["tipo"] in ("up", "down") and ESTADO["confirmacion"] is not None:
             cierre_vela_operada = float(r5[-2][4])
             gano = (cierre_vela_operada > ESTADO["confirmacion"]) if ESTADO["tipo"] == "up" else (cierre_vela_operada < ESTADO["confirmacion"])
             dif_pts = round(abs(cierre_vela_operada - ESTADO["confirmacion"]), 2)
