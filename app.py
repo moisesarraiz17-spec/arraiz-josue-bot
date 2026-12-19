@@ -210,11 +210,11 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["senal"] = "RUIDO / MECHA INICIAL (DESCARTADA)"
             ESTADO["detalle"] = "Primera vela 1M indecisa (Doji); protegemos capital."
             preaviso = "⚠️ Ruido inicial detectado en 1M. Se descarta esta vela."
-         elif en_ventana_optima and not pago_saludable:
+    elif en_ventana_optima and not pago_saludable:
             ESTADO["senal"] = "MOVIMIENTO AVANZADO (NO ENTRAR)"
             ESTADO["detalle"] = f"Precio alejado {round(distancia_apertura,1)} USD de apertura; pago reducido."
             preaviso = "⚠️ Precio escapado de la apertura. Esperando próxima vela."
-         elif en_ventana_optima and (up_rebote or up_ruptura or up_fakeout):
+    elif en_ventana_optima and (up_rebote or up_ruptura or up_fakeout):
             ESTADO["tipo"] = "up"
             ESTADO["vela_operada_id"] = open_time_ms
 
