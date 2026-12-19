@@ -194,11 +194,12 @@ def obtener_datos_binance(tf="5m"):
     preaviso = f"Evaluando 6 Escenarios en nivel {tf_nivel} ({sup_clave} - {res_clave}) + Delta + Libro."
 
     if ESTADO["tipo"] == "neutro":
-        if time.time() < ESTADO["pausa_hasta"]:
-             rest_pausa = int((ESTADO["pausa_hasta"] - time.time()) // 60) + 1
+            if time.time() < ESTADO["pausa_hasta"]:
+            rest_pausa = int((ESTADO["pausa_hasta"] - time.time()) // 60) + 1
             ESTADO["senal"] = f"⏸️ PAUSA ANTI-RACHA ({rest_pausa} MIN)"
             ESTADO["detalle"] = "2 Loss seguidos: esperando 15m para evitar rango lateral."
             preaviso = f"⏸️ Escudo activo: pausa de seguridad ({rest_pausa} min restantes)."
+
         elif ESTADO["vela_operada_id"] == open_time_ms:
             ESTADO["senal"] = "🔒 VELA YA OPERADA (1 ENTRADA MÁX)"
             ESTADO["detalle"] = "Bloqueo antiduplicados activo hasta la próxima vela de 5m."
