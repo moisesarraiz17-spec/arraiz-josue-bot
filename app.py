@@ -229,7 +229,7 @@ def obtener_datos_binance(tf="5m"):
                 if not ESTADO["telegram_enviado"]:
                     ESTADO["telegram_enviado"] = True
                     registrar_aviso(f"Señal 5m • {modo_up}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | Nivel {tf_nivel}: {sup_clave} | Bids: {imbalance}%", enviar_tg=True)
-        elif en_ventana_optima and (down_rebote or down_ruptura or down_fakeout):
+      elif en_ventana_optima and (down_rebote or down_ruptura or down_fakeout):
             ESTADO["tipo"] = "down"
             ESTADO["vela_operada_id"] = open_time_ms
 
