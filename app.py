@@ -22,7 +22,7 @@ ESTADO = {
     "vela_id": None,
     "tipo": "neutro",
     "senal": "ESPERANDO PREAVISO / VENTANA",
-    "detalle": "Analizando 15m -> 5m -> 1m, 6 Escenarios y Volume Delta...",
+    "detalle": "Analizando 15m -> 5m -> 1m, Impulso Real y Volume Delta...",
     "confirmacion": None,
     "invalidacion": None,
     "modo": "",
@@ -153,8 +153,8 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     rango_prom_5m = sum(float(x[2]) - float(x[3]) for x in r5[-4:-1]) / 3.0
     velas_apretadas = rango_prom_5m < 38.0
 
-    sup_activo = sup_1m if velas_apretadas else (sup_15m if abs(close_5m - sup_15m) <= 45.0 else sup_5m)
-    res_activo = res_1m if velas_apretadas else (res_15m if abs(res_15m - close_5m) <= 45.0 else res_5m)
+    sup_activo = sup_1m if velas_apretadas else (sup_15m if abs(close_5m - sup_15m) <= 50.0 else sup_5m)
+    res_activo = res_1m if velas_apretadas else (res_15m if abs(res_15m - close_5m) <= 50.0 else res_5m)
     tf_tag = "1M" if velas_apretadas else ("15M" if (sup_activo == sup_15m or res_activo == res_15m) else "5M")
 
     bids_vol = sum(float(b[1]) for b in depth.get("bids", []))
@@ -166,60 +166,37 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     mecha_sup = high_5m - max(open_5m, close_5m)
     mecha_inf = min(open_5m, close_5m) - low_5m
 
-    flujo_up = delta_actual > 1.4 and imbalance >= 45.0
-    flujo_down = delta_actual < -1.4 and imbalance <= 55.0
+    # Flujo simétrico UP y DOWN (cuerpo real + Volume Delta + Libro sin bloqueo)
+    flujo_up = cuerpo_up >= 14.0 and delta_actual > 1.2 and imbalance >= 40.0 and mecha_sup <= cuerpo_up * 0.45
+    flujo_down = cuerpo_down >= 14.0 and delta_actual < -1.2 and imbalance <= 60.0 and mecha_inf <= cuerpo_down * 0.45
 
-    esc1_rebote_up = (
-        low_5m <= sup_activo + 15.0
-        and close_5m > sup_activo + 5.0
-        and close_prev >= sup_15m - 5.0
-        and (res_activo - close_5m) >= 25.0
-    )
-    esc2_ruptura_up = (
-        close_prev <= res_activo
-        and close_5m > res_activo + 16.0
-        and mecha_sup <= cuerpo_up * 0.35
-    )
-    esc3_falsa_up = (
-        low_prev < sup_activo
-        and close_5m > sup_activo + 10.0
-        and close_5m > open_prev
-    )
+    # Escenarios UP simétricos (siempre con vela verde confirmada y espacio libre)
+    esc3_falsa_up = low_prev < sup_activo and close_5m > sup_activo + 8.0 and close_5m > open_prev
+    esc2_ruptura_up = close_prev <= res_activo and close_5m > res_activo + 12.0
+    esc1_rebote_up = (res_activo - close_5m) >= 22.0 and not (close_prev < sup_15m and close_5m < sup_15m)
 
-    esc4_rebote_down = (
-        high_5m >= res_activo - 15.0
-        and close_5m < res_activo - 5.0
-        and close_prev <= res_15m + 5.0
-        and (close_5m - sup_activo) >= 25.0
-    )
-    esc5_ruptura_down = (
-        close_prev >= sup_activo
-        and close_5m < sup_activo - 16.0
-        and mecha_inf <= cuerpo_down * 0.35
-    )
-    esc6_falsa_down = (
-        high_prev > res_activo
-        and close_5m < res_activo - 10.0
-        and close_5m < open_prev
-    )
+    # Escenarios DOWN simétricos (siempre con vela roja confirmada y espacio libre)
+    esc6_falsa_down = high_prev > res_activo and close_5m < res_activo - 8.0 and close_5m < open_prev
+    esc5_ruptura_down = close_prev >= sup_activo and close_5m < sup_activo - 12.0
+    esc4_rebote_down = (close_5m - sup_activo) >= 22.0 and not (close_prev > res_15m and close_5m > res_15m)
 
     senal_up, modo_up = False, ""
-    if flujo_up and cuerpo_up >= 12.0:
+    if flujo_up:
         if esc3_falsa_up:
             senal_up, modo_up = True, f"Falsa Ruptura Alcista {tf_tag}"
         elif esc2_ruptura_up:
             senal_up, modo_up = True, f"Ruptura Alcista {tf_tag}"
         elif esc1_rebote_up:
-            senal_up, modo_up = True, f"Rebote Soporte {tf_tag}"
+            senal_up, modo_up = True, f"Impulso / Rebote UP {tf_tag}"
 
     senal_down, modo_down = False, ""
-    if flujo_down and cuerpo_down >= 12.0:
+    if flujo_down:
         if esc6_falsa_down:
             senal_down, modo_down = True, f"Falsa Ruptura Bajista {tf_tag}"
         elif esc5_ruptura_down:
             senal_down, modo_down = True, f"Ruptura Bajista {tf_tag}"
         elif esc4_rebote_down:
-            senal_down, modo_down = True, f"Rebote Resistencia {tf_tag}"
+            senal_down, modo_down = True, f"Impulso / Rebote DOWN {tf_tag}"
 
     niveles = {
         "res_15m": res_15m, "sup_15m": sup_15m, "t_15m": t_15m,
@@ -252,12 +229,12 @@ def obtener_datos_binance(tf="5m"):
 
     senal_up, modo_up, senal_down, modo_down, niv = evaluar_6_escenarios(r1, r5, r15, depth, delta_actual)
 
-    en_ventana_optima = 110 <= restante_seg <= 275
+    en_ventana_optima = 95 <= restante_seg <= 275
     distancia_apertura = abs(close_5m - open_5m)
     pago_saludable = distancia_apertura <= 85.0
     en_pausa = ahora_seg < ESTADO["pausa_hasta"]
 
-    preaviso = "Evaluando 6 Escenarios en jerarquía 15M -> 5M -> 1M + Volume Delta."
+    preaviso = "Evaluando 6 Escenarios Simétricos en jerarquía 15M -> 5M -> 1M + Delta."
 
     if en_pausa:
         min_rest = max(1, (ESTADO["pausa_hasta"] - ahora_seg) // 60)
@@ -302,11 +279,11 @@ def obtener_datos_binance(tf="5m"):
                 ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:35)"
                 ESTADO["detalle"] = "Midiendo primeros 25s de la vela..."
             elif en_ventana_optima:
-                ESTADO["senal"] = "VENTANA ACTIVA (04:35 - 01:50)"
+                ESTADO["senal"] = "VENTANA ACTIVA (04:35 - 01:35)"
                 ESTADO["detalle"] = f"15M: {niv['sup_15m']}-{niv['res_15m']} | 5M: {niv['sup_5m']}-{niv['res_5m']}"
             else:
                 ESTADO["senal"] = "VENTANA CERRADA • ESPERANDO NUEVA VELA"
-                ESTADO["detalle"] = "Último 1:50 protegido contra entradas tardías."
+                ESTADO["detalle"] = "Último 1:35 protegido contra entradas tardías."
     else:
         preaviso = f"🔒 SEÑAL ÚNICA FIJADA ({ESTADO['modo']}). Bloqueado contra duplicados."
         if ESTADO["tipo"] == "up" and not ESTADO["retroceso_avisado"] and close_5m < ema9_actual and delta_actual < -2.0:
@@ -382,7 +359,7 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
 <body>
   <div class="header">
     <div><span class="badge">AM PRO</span> <strong>ARRAIZ • MOISÉS PRO</strong></div>
-    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:35 - 01:50</div></div>
+    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:35 - 01:35</div></div>
   </div>
   <div class="card precio-row">
     <div><div class="lbl">BTCUSDT.P EN VIVO</div><div id="precio" class="precio">--</div></div>
@@ -394,7 +371,7 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
     <div id="detalleTxt" style="font-size:12px; font-weight:400; margin-top:5px; color:#c9d1d9;">--</div>
   </div>
   <div class="preaviso-card">
-    <div class="lbl" style="color:#e3b341; font-weight:700;">MOTOR 6 ESCENARIOS • 15M → 5M → 1M</div>
+    <div class="lbl" style="color:#e3b341; font-weight:700;">MOTOR SIMÉTRICO • 15M → 5M → 1M</div>
     <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando flujo en vivo...</div>
   </div>
   <div class="card">
@@ -512,7 +489,7 @@ async function actualizar() {
     document.getElementById('ema9').innerText = d.ema9.toFixed(1);
     document.getElementById('reloj').innerText = d.reloj;
     const winTag = document.getElementById('winTag');
-    winTag.innerText = d.en_ventana ? '🟢 VENTANA ÓPTIMA ACTIVA' : 'VENTANA 04:35 - 01:50';
+    winTag.innerText = d.en_ventana ? '🟢 VENTANA ÓPTIMA ACTIVA' : 'VENTANA 04:35 - 01:35';
     winTag.style.color = d.en_ventana ? '#3fb950' : '#8b949e';
     document.getElementById('conf').innerText = d.confirmacion ? d.confirmacion.toFixed(1) : '--';
     document.getElementById('inval').innerText = d.invalidacion ? d.invalidacion.toFixed(1) : '--';
@@ -634,7 +611,7 @@ def api_datos():
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Calibrado 7/10 + Escudos + 24/7) activo.", enviar_tg=True)
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Simétrico UP/DOWN + Escudos + 24/7) activo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
