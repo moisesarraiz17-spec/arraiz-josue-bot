@@ -64,7 +64,7 @@ def registrar_aviso(categoria, direccion, titulo, subtitulo, enviar_tg=False):
     ESTADO["avisos"] = ESTADO["avisos"][:30]
 
     if enviar_tg and TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
-        icono = "🟢" if direccion == "up" else ("🔴" if direccion == "down" else "⚠️")
+        icono = "⚡" if categoria == "Retroceso intravela" else ("🟢" if direccion == "up" else ("🔴" if direccion == "down" else "⚠️"))
         msg = f"{icono} ARRAIZ • MOISÉS PRO\n{titulo}\n📌 {subtitulo}\n🕒 Hora: {item['hora']}"
         try:
             requests.post(
@@ -166,42 +166,40 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     mecha_sup = high_5m - max(open_5m, close_5m)
     mecha_inf = min(open_5m, close_5m) - low_5m
 
-    flujo_up = delta_actual > 1.2 and imbalance >= 38.0
-    flujo_down = delta_actual < -1.2 and imbalance <= 62.0
+    flujo_up = delta_actual > 1.4 and imbalance >= 45.0
+    flujo_down = delta_actual < -1.4 and imbalance <= 55.0
 
-    # 3 ESCENARIOS UP (1. Rebote Soporte, 2. Ruptura Alcista Limpia, 3. Falsa Ruptura Bajista)
     esc1_rebote_up = (
         low_5m <= sup_activo + 15.0
-        and close_5m > sup_activo + 4.0
+        and close_5m > sup_activo + 5.0
         and close_prev >= sup_15m - 5.0
-        and (res_activo - close_5m) >= 22.0
+        and (res_activo - close_5m) >= 25.0
     )
     esc2_ruptura_up = (
         close_prev <= res_activo
-        and close_5m > res_activo + 8.0
-        and mecha_sup <= cuerpo_up * 0.45
+        and close_5m > res_activo + 16.0
+        and mecha_sup <= cuerpo_up * 0.35
     )
     esc3_falsa_up = (
         low_prev < sup_activo
-        and close_5m > sup_activo + 8.0
+        and close_5m > sup_activo + 10.0
         and close_5m > open_prev
     )
 
-    # 3 ESCENARIOS DOWN (4. Rebote Resistencia, 5. Ruptura Bajista Limpia, 6. Falsa Ruptura Alcista)
     esc4_rebote_down = (
         high_5m >= res_activo - 15.0
-        and close_5m < res_activo - 4.0
+        and close_5m < res_activo - 5.0
         and close_prev <= res_15m + 5.0
-        and (close_5m - sup_activo) >= 22.0
+        and (close_5m - sup_activo) >= 25.0
     )
     esc5_ruptura_down = (
         close_prev >= sup_activo
-        and close_5m < sup_activo - 8.0
-        and mecha_inf <= cuerpo_down * 0.45
+        and close_5m < sup_activo - 16.0
+        and mecha_inf <= cuerpo_down * 0.35
     )
     esc6_falsa_down = (
         high_prev > res_activo
-        and close_5m < res_activo - 8.0
+        and close_5m < res_activo - 10.0
         and close_5m < open_prev
     )
 
@@ -254,7 +252,7 @@ def obtener_datos_binance(tf="5m"):
 
     senal_up, modo_up, senal_down, modo_down, niv = evaluar_6_escenarios(r1, r5, r15, depth, delta_actual)
 
-    en_ventana_optima = 45 <= restante_seg <= 275
+    en_ventana_optima = 110 <= restante_seg <= 275
     distancia_apertura = abs(close_5m - open_5m)
     pago_saludable = distancia_apertura <= 85.0
     en_pausa = ahora_seg < ESTADO["pausa_hasta"]
@@ -304,11 +302,11 @@ def obtener_datos_binance(tf="5m"):
                 ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:35)"
                 ESTADO["detalle"] = "Midiendo primeros 25s de la vela..."
             elif en_ventana_optima:
-                ESTADO["senal"] = "VENTANA ACTIVA (04:35 - 00:45)"
+                ESTADO["senal"] = "VENTANA ACTIVA (04:35 - 01:50)"
                 ESTADO["detalle"] = f"15M: {niv['sup_15m']}-{niv['res_15m']} | 5M: {niv['sup_5m']}-{niv['res_5m']}"
             else:
                 ESTADO["senal"] = "VENTANA CERRADA • ESPERANDO NUEVA VELA"
-                ESTADO["detalle"] = "Últimos 45s protegidos; preparando siguiente vela."
+                ESTADO["detalle"] = "Último 1:50 protegido contra entradas tardías."
     else:
         preaviso = f"🔒 SEÑAL ÚNICA FIJADA ({ESTADO['modo']}). Bloqueado contra duplicados."
         if ESTADO["tipo"] == "up" and not ESTADO["retroceso_avisado"] and close_5m < ema9_actual and delta_actual < -2.0:
@@ -384,7 +382,7 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
 <body>
   <div class="header">
     <div><span class="badge">AM PRO</span> <strong>ARRAIZ • MOISÉS PRO</strong></div>
-    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:35 - 00:45</div></div>
+    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:35 - 01:50</div></div>
   </div>
   <div class="card precio-row">
     <div><div class="lbl">BTCUSDT.P EN VIVO</div><div id="precio" class="precio">--</div></div>
@@ -447,7 +445,6 @@ const candleSeries = chart.addCandlestickSeries({
 });
 const emaSeries = chart.addLineSeries({ color: '#f39c12', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
 
-// Segmentos escalonados estilo TradingView (15M Azul y 5M Gris/Oscuro sin etiquetas pegadas al precio)
 const sRes15 = chart.addLineSeries({ color: '#2962ff', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
 const sSup15 = chart.addLineSeries({ color: '#2962ff', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
 const sRes5 = chart.addLineSeries({ color: '#9598a1', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
@@ -515,7 +512,7 @@ async function actualizar() {
     document.getElementById('ema9').innerText = d.ema9.toFixed(1);
     document.getElementById('reloj').innerText = d.reloj;
     const winTag = document.getElementById('winTag');
-    winTag.innerText = d.en_ventana ? '🟢 VENTANA ÓPTIMA ACTIVA' : 'VENTANA 04:35 - 00:45';
+    winTag.innerText = d.en_ventana ? '🟢 VENTANA ÓPTIMA ACTIVA' : 'VENTANA 04:35 - 01:50';
     winTag.style.color = d.en_ventana ? '#3fb950' : '#8b949e';
     document.getElementById('conf').innerText = d.confirmacion ? d.confirmacion.toFixed(1) : '--';
     document.getElementById('inval').innerText = d.invalidacion ? d.invalidacion.toFixed(1) : '--';
@@ -637,7 +634,7 @@ def api_datos():
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (6 Escenarios + Escudos + 24/7) activo.", enviar_tg=True)
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Calibrado 7/10 + Escudos + 24/7) activo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
