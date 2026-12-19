@@ -137,7 +137,7 @@ def obtener_datos_binance(tf="5m"):
     restante_seg = max(0, 300 - transcurrido_seg)
     reloj_str = f"{restante_seg // 60:02d}:{restante_seg % 60:02d}"
 
-        res_15m = round(float(r15[-2][2]), 2)
+    res_15m = round(float(r15[-2][2]), 2)
     sup_15m = round(float(r15[-2][3]), 2)
     res_5m = round(float(r5[-2][2]), 2)
     sup_5m = round(float(r5[-2][3]), 2)
