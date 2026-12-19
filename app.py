@@ -193,7 +193,7 @@ def obtener_datos_binance(tf="5m"):
 
     preaviso = f"Evaluando 6 Escenarios en nivel {tf_nivel} ({sup_clave} - {res_clave}) + Delta + Libro."
 
-        if ESTADO["tipo"] == "neutro":
+    if ESTADO["tipo"] == "neutro":
         if time.time() < ESTADO["pausa_hasta"]:
              rest_pausa = int((ESTADO["pausa_hasta"] - time.time()) // 60) + 1
             ESTADO["senal"] = f"⏸️ PAUSA ANTI-RACHA ({rest_pausa} MIN)"
