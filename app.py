@@ -124,16 +124,13 @@ def obtener_datos_binance(tf="5m"):
     restante_seg = max(0, 300 - transcurrido_seg)
     reloj_str = f"{restante_seg // 60:02d}:{restante_seg % 60:02d}"
 
-    res_15m = round(max(float(x[2]) for x in r15[-4:-1]), 2)
-    sup_15m = round(min(float(x[3]) for x in r15[-4:-1]), 2)
-    res_5m = round(max(float(x[2]) for x in r5[-6:-1]), 2)
-    sup_5m = round(min(float(x[3]) for x in r5[-6:-1]), 2)
+        res_15m = round(float(r15[-2][2]), 2)
+    sup_15m = round(float(r15[-2][3]), 2)
+    res_5m = round(float(r5[-2][2]), 2)
+    sup_5m = round(float(r5[-2][3]), 2)
+    res_1m = round(max(float(x[2]) for x in r1[-6:-1]), 2)
+    sup_1m = round(min(float(x[3]) for x in r1[-6:-1]), 2)
 
-    # === NIVELES RÁPIDOS Y LÍNEAS LATERALES EN 1 MINUTO ===
-    res_1m = round(max(float(x[2]) for x in r1[-10:-1]), 2)
-    sup_1m = round(min(float(x[3]) for x in r1[-10:-1]), 2)
-
-    # === PRIMERA VELA DE 1M DENTRO DE LA VELA 5M ACTUAL ===
     v1_inicio = r1[-2] if int(r1[-2][0]) >= open_time_ms else r1[-1]
     o1_ini, h1_ini, l1_ini, c1_ini = float(v1_inicio[1]), float(v1_inicio[2]), float(v1_inicio[3]), float(v1_inicio[4])
     ruido_inicial = (h1_ini - l1_ini) > 0 and abs(c1_ini - o1_ini) < (h1_ini - l1_ini) * 0.08
@@ -142,56 +139,46 @@ def obtener_datos_binance(tf="5m"):
     emas_5m = calcular_ema(cierres_5m, 9)
     ema9_actual = round(emas_5m[-1], 2)
 
-    # === LIBRO DE ÓRDENES + DETECCIÓN DE CLUSTERS CERCA DE NIVELES ===
     bids_list = [(float(b[0]), float(b[1])) for b in depth["bids"]]
     asks_list = [(float(a[0]), float(a[1])) for a in depth["asks"]]
     bids_vol = sum(q for _, q in bids_list)
     asks_vol = sum(q for _, q in asks_list)
     imbalance = round((bids_vol / (bids_vol + asks_vol)) * 100, 1) if (bids_vol + asks_vol) > 0 else 50.0
 
-    max_bid_p, max_bid_q = max(bids_list, key=lambda x: x[1]) if bids_list else (close_5m, 0.0)
-    max_ask_p, max_ask_q = max(asks_list, key=lambda x: x[1]) if asks_list else (close_5m, 0.0)
-    cluster_compra_cerca = abs(max_bid_p - max(sup_1m, sup_5m)) <= 35.0 and imbalance >= 52.0
-    cluster_venta_cerca = abs(max_ask_p - min(res_1m, res_5m)) <= 35.0 and imbalance <= 48.0
-
-    en_ventana_optima = 150 <= restante_seg <= 260
+    en_ventana_optima = 45 <= restante_seg <= 275
     distancia_apertura = abs(close_5m - open_5m)
-    pago_saludable = distancia_apertura <= 65.0
-
-    zona_soporte = max(sup_5m, sup_15m, sup_1m)
-    zona_resistencia = min(res_5m, res_15m, res_1m)
+    pago_saludable = distancia_apertura <= 85.0
     cierre_anterior = float(r5[-2][4])
 
-    # === 1. REBOTE EN NIVEL + 2. RETESTEO DE NIVEL ROTO ===
-    rebote_up = (
-        (close_5m - open_5m) >= 12.0
-        and delta_actual > 1.2
-        and imbalance >= 38.0
-    )
-    retesteo_up = (
-        cierre_anterior > res_1m
-        and low_5m <= res_1m + 12.0
-        and close_5m > res_1m
-        and close_5m > ema9_actual
-        and imbalance >= 52.0
-        and (cluster_compra_cerca or delta_actual > 0.2)
-    )
+    # === JERARQUÍA DINÁMICA: 15M PRINCIPAL -> 5M SECUNDARIO -> 1M SI VELAS APRETADAS ===
+    rango_5m_prom = sum(float(x[2]) - float(x[3]) for x in r5[-5:-1]) / 4.0
+    mercado_apretado = rango_5m_prom < 35.0
+    if mercado_apretado:
+        tf_nivel, res_clave, sup_clave = "1M", res_1m, sup_1m
+    elif abs(close_5m - res_15m) <= 65.0 or abs(close_5m - sup_15m) <= 65.0:
+        tf_nivel, res_clave, sup_clave = "15M", res_15m, sup_15m
+    else:
+        tf_nivel, res_clave, sup_clave = "5M", res_5m, sup_5m
 
-    rebote_down = (
-        (open_5m - close_5m) >= 12.0
-        and delta_actual < -1.2
-        and imbalance <= 62.0
-    )
-    retesteo_down = (
-        cierre_anterior < sup_1m
-        and high_5m >= sup_1m - 12.0
-        and close_5m < sup_1m
-        and close_5m < ema9_actual
-        and imbalance <= 48.0
-        and (cluster_venta_cerca or delta_actual < -0.2)
-    )
+    cuerpo_up = (close_5m - open_5m) >= 12.0
+    cuerpo_down = (open_5m - close_5m) >= 12.0
+    flujo_up = delta_actual > 1.2 and imbalance >= 38.0
+    flujo_down = delta_actual < -1.2 and imbalance <= 62.0
 
-    preaviso = "Sin prealerta temprana activa. Evaluando Rebote o Retesteo 1M/5M + EMA 9."
+    # === 3 ESCENARIOS UP ===
+    up_rebote = cuerpo_up and flujo_up and (low_5m <= sup_clave + 18.0) and (close_5m > sup_clave)
+    up_ruptura = cuerpo_up and flujo_up and (cierre_anterior <= res_clave) and (close_5m > res_clave + 5.0)
+    up_fakeout = (close_5m > open_5m) and flujo_up and (low_5m < sup_clave - 4.0) and (close_5m > sup_clave + 3.0)
+
+    # === 3 ESCENARIOS DOWN ===
+    down_rebote = cuerpo_down and flujo_down and (high_5m >= res_clave - 18.0) and (close_5m < res_clave)
+    down_ruptura = cuerpo_down and flujo_down and (cierre_anterior >= sup_clave) and (close_5m < sup_clave - 5.0)
+    down_fakeout = (close_5m < open_5m) and flujo_down and (high_5m > res_clave + 4.0) and (close_5m < res_clave - 3.0)
+
+    modo_up = f"Rebote Soporte {tf_nivel}" if up_rebote else (f"Ruptura Alcista {tf_nivel}" if up_ruptura else f"Falsa Ruptura Bajista {tf_nivel}")
+    modo_down = f"Rebote Resistencia {tf_nivel}" if down_rebote else (f"Ruptura Bajista {tf_nivel}" if down_ruptura else f"Falsa Ruptura Alcista {tf_nivel}")
+
+    preaviso = f"Evaluando 6 Escenarios en nivel {tf_nivel} ({sup_clave} - {res_clave}) + Delta + Libro."
 
     if ESTADO["tipo"] == "neutro":
         if en_ventana_optima and ruido_inicial:
@@ -202,50 +189,49 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["senal"] = "MOVIMIENTO AVANZADO (NO ENTRAR)"
             ESTADO["detalle"] = f"Precio alejado {round(distancia_apertura,1)} USD de apertura; pago reducido."
             preaviso = "⚠️ Precio escapado de la apertura. Esperando próxima vela."
-        elif en_ventana_optima and (rebote_up or retesteo_up):
-            modo = "Rebote Soporte" if rebote_up else "Retesteo Alcista 1M"
+        elif en_ventana_optima and (up_rebote or up_ruptura or up_fakeout):
             ESTADO["tipo"] = "up"
-            ESTADO["modo"] = modo
-            ESTADO["senal"] = f"ENTRADA UP • {modo.upper()}"
+            ESTADO["modo"] = modo_up
+            ESTADO["senal"] = f"ENTRADA UP • {modo_up.upper()}"
             ESTADO["confirmacion"] = round(close_5m, 2)
-            ESTADO["invalidacion"] = round(min(low_5m, ema9_actual) - 10.0, 2)
-            ESTADO["detalle"] = f"{modo} + EMA9 ({ema9_actual}) + Cluster Bid {max_bid_p} + Delta {delta_actual}"
+            ESTADO["invalidacion"] = round(min(low_5m, sup_clave) - 10.0, 2)
+            ESTADO["detalle"] = f"{modo_up} | Nivel: {sup_clave} | Delta: {delta_actual} | Bids: {imbalance}%"
             ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "belowBar", "color": "#3fb950", "shape": "arrowUp", "text": "UP"})
             ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
             with LOCK_TG:
-                if not ESTADO["telegram_enviado"]:    
+                if not ESTADO["telegram_enviado"]:
                     ESTADO["telegram_enviado"] = True
-                    registrar_aviso(f"Señal 5m • {modo}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Bids: {imbalance}%", enviar_tg=True)
-        elif en_ventana_optima and (rebote_down or retesteo_down):
-            modo = "Rebote Resistencia" if rebote_down else "Retesteo Bajista 1M"
+                    registrar_aviso(f"Señal 5m • {modo_up}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | Nivel {tf_nivel}: {sup_clave} | Bids: {imbalance}%", enviar_tg=True)
+        elif en_ventana_optima and (down_rebote or down_ruptura or down_fakeout):
             ESTADO["tipo"] = "down"
-            ESTADO["modo"] = modo
-            ESTADO["senal"] = f"ENTRADA DOWN • {modo.upper()}"
+            ESTADO["modo"] = modo_down
+            ESTADO["senal"] = f"ENTRADA DOWN • {modo_down.upper()}"
             ESTADO["confirmacion"] = round(close_5m, 2)
-            ESTADO["invalidacion"] = round(max(high_5m, ema9_actual) + 10.0, 2)
-            ESTADO["detalle"] = f"{modo} + EMA9 ({ema9_actual}) + Cluster Ask {max_ask_p} + Delta {delta_actual}"
+            ESTADO["invalidacion"] = round(max(high_5m, res_clave) + 10.0, 2)
+            ESTADO["detalle"] = f"{modo_down} | Nivel: {res_clave} | Delta: {delta_actual} | Asks: {round(100-imbalance,1)}%"
             ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "aboveBar", "color": "#ff7b72", "shape": "arrowDown", "text": "DOWN"})
             ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
             with LOCK_TG:
-               if not ESTADO["telegram_enviado"]:
-                ESTADO["telegram_enviado"] = True   
-                registrar_aviso(f"Señal 5m • {modo}", "down", f"ENTRADA DOWN @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | EMA9: {ema9_actual} | Asks: {round(100-imbalance,1)}%", enviar_tg=True)
+                if not ESTADO["telegram_enviado"]:
+                    ESTADO["telegram_enviado"] = True
+                    registrar_aviso(f"Señal 5m • {modo_down}", "down", f"ENTRADA DOWN @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | Nivel {tf_nivel}: {res_clave} | Asks: {round(100-imbalance,1)}%", enviar_tg=True)
         else:
-            if restante_seg > 260:
-                ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:20)"
-                ESTADO["detalle"] = "Midiendo impulso inicial antes de abrir gatillo Rebote/Retesteo..."
-                preaviso = "🟡 PREAVISO 1M: Midiendo arranque inicial y niveles antes de abrir gatillo."
+            if restante_seg > 275:
+                ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:35)"
+                ESTADO["detalle"] = "Midiendo impulso inicial antes de abrir gatillo de 6 escenarios..."
+                preaviso = f"🟡 PREAVISO {tf_nivel}: Midiendo arranque inicial ({sup_clave} - {res_clave})."
             elif en_ventana_optima:
-                ESTADO["senal"] = "VENTANA ACTIVA (04:20 - 02:30)"
-                ESTADO["detalle"] = f"Nivel 1M: {sup_1m} - {res_1m} | Buscando Rebote o Retesteo + EMA 9..."
-                if close_5m >= ema9_actual and low_5m <= zona_soporte + 35.0:
-                    preaviso = "🟡 PREAVISO ALCISTA: Precio testeando soporte/retesteo 1M con apoyo comprador."
-                elif close_5m <= ema9_actual and high_5m >= zona_resistencia - 35.0:
-                    preaviso = "🟡 PREAVISO BAJISTA: Precio testeando resistencia/retesteo 1M con presión vendedora."
+                ESTADO["senal"] = f"VENTANA ACTIVA • NIVEL {tf_nivel}"
+                ESTADO["detalle"] = f"Soporte {tf_nivel}: {sup_clave} | Resistencia {tf_nivel}: {res_clave} | Buscando 6 escenarios..."
+                if low_5m <= sup_clave + 25.0:
+                    preaviso = f"🟡 PREAVISO ALCISTA ({tf_nivel}): Precio testeando soporte {sup_clave}."
+                elif high_5m >= res_clave - 25.0:
+                    preaviso = f"🟡 PREAVISO BAJISTA ({tf_nivel}): Precio testeando resistencia {res_clave}."
             else:
                 ESTADO["senal"] = "VENTANA CERRADA • ESPERANDO NUEVA VELA"
-                ESTADO["detalle"] = "Protegiendo pago óptimo: no entramos después de 02:30."
-                preaviso = "🔒 Ventana temprana cerrada (después de 02:30). Preparando siguiente vela."
+                ESTADO["detalle"] = "Protegiendo pago óptimo: no entramos en los últimos 45 seg."
+                preaviso = "🔒 Ventana cerrada (< 00:45). Preparando siguiente vela."
+
     else:
         preaviso = f"🔒 SEÑAL FIJADA EN ESTA VELA ({ESTADO['modo']}). No parpadea ni se borra."
         if ESTADO["tipo"] == "up":
