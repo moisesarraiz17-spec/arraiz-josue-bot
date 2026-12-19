@@ -37,6 +37,10 @@ ESTADO = {
     "modo": "",
     "telegram_enviado": False,
     "retroceso_avisado": False,
+    "loss_seguidos": 0,
+    "vela_operada_id": None,
+    "pausa_hasta": 0,
+
     "avisos": [],
     "marcadores": []
 }
@@ -107,7 +111,16 @@ def obtener_datos_binance(tf="5m"):
                 f"RESULTADO: {res_txt}",
                 f"Entrada: {ESTADO['confirmacion']} -> Cierre: {cierre_vela_operada} ({ESTADO['modo']})",
                 enviar_tg=True
+                
             )
+            if gano:
+                ESTADO["loss_seguidos"] = 0
+            else:
+                ESTADO["loss_seguidos"] += 1
+                if ESTADO["loss_seguidos"] >= 2:
+                    ESTADO["pausa_hasta"] = time.time() + 900
+                    ESTADO["loss_seguidos"] = 0
+                    registrar_aviso("Escudo Anti-Racha", "down", "⏸️ PAUSA AUTOMÁTICA 15 MINUTOS", "2 Loss seguidos detectados. Protegiendo capital en rango lateral.", enviar_tg=True)
 
         ESTADO["vela_id"] = open_time_ms
         ESTADO["tipo"] = "neutro"
@@ -181,7 +194,17 @@ def obtener_datos_binance(tf="5m"):
     preaviso = f"Evaluando 6 Escenarios en nivel {tf_nivel} ({sup_clave} - {res_clave}) + Delta + Libro."
 
     if ESTADO["tipo"] == "neutro":
-        if en_ventana_optima and ruido_inicial:
+            if time.time() < ESTADO["pausa_hasta"]:
+            rest_pausa = int((ESTADO["pausa_hasta"] - time.time()) // 60) + 1
+            ESTADO["senal"] = f"⏸️ PAUSA ANTI-RACHA ({rest_pausa} MIN)"
+            ESTADO["detalle"] = "2 Loss seguidos: esperando 15m para evitar rango lateral."
+            preaviso = f"⏸️ Escudo activo: pausa de seguridad ({rest_pausa} min restantes)."
+        elif ESTADO["vela_operada_id"] == open_time_ms:
+            ESTADO["senal"] = "🔒 VELA YA OPERADA (1 ENTRADA MÁX)"
+            ESTADO["detalle"] = "Bloqueo antiduplicados activo hasta la próxima vela de 5m."
+            preaviso = "🔒 Ya se ejecutó 1 entrada en esta vela de 5m."
+    
+    elif en_ventana_optima and ruido_inicial:        
             ESTADO["senal"] = "RUIDO / MECHA INICIAL (DESCARTADA)"
             ESTADO["detalle"] = "Primera vela 1M indecisa (Doji); protegemos capital."
             preaviso = "⚠️ Ruido inicial detectado en 1M. Se descarta esta vela."
@@ -191,6 +214,8 @@ def obtener_datos_binance(tf="5m"):
             preaviso = "⚠️ Precio escapado de la apertura. Esperando próxima vela."
         elif en_ventana_optima and (up_rebote or up_ruptura or up_fakeout):
             ESTADO["tipo"] = "up"
+            ESTADO["vela_operada_id"] = open_time_ms
+
             ESTADO["modo"] = modo_up
             ESTADO["senal"] = f"ENTRADA UP • {modo_up.upper()}"
             ESTADO["confirmacion"] = round(close_5m, 2)
@@ -204,6 +229,8 @@ def obtener_datos_binance(tf="5m"):
                     registrar_aviso(f"Señal 5m • {modo_up}", "up", f"ENTRADA UP @ {ESTADO['confirmacion']}", f"Invalidación: {ESTADO['invalidacion']} | Nivel {tf_nivel}: {sup_clave} | Bids: {imbalance}%", enviar_tg=True)
         elif en_ventana_optima and (down_rebote or down_ruptura or down_fakeout):
             ESTADO["tipo"] = "down"
+            ESTADO["vela_operada_id"] = open_time_ms
+
             ESTADO["modo"] = modo_down
             ESTADO["senal"] = f"ENTRADA DOWN • {modo_down.upper()}"
             ESTADO["confirmacion"] = round(close_5m, 2)
