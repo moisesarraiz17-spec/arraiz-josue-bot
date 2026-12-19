@@ -5,7 +5,7 @@ import requests
 import threading
 LOCK_TG = threading.Lock()
 
-from flask import Flask, jsonify, request, render_template_string
+from flask import Flask, jsonify, request, render_template_string, Response
 
 app = Flask(__name__)
 
@@ -14,7 +14,18 @@ BINANCE_HOST = "data-api.binance." + "vision"
 TG_HOST = "api.telegram." + "org"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+WEB_USER = os.environ.get("WEB_USER", "").strip()
+WEB_PASS = os.environ.get("WEB_PASS", "").strip()
 TZ_VE = timezone(timedelta(hours=-4))
+
+@app.before_request
+def exigir_autenticacion():
+    if request.path == "/ping" or not WEB_USER or not WEB_PASS:
+        return None
+    auth = request.authorization
+    if not auth or auth.username != WEB_USER or auth.password != WEB_PASS:
+        return Response("Acceso restringido • ARRAIZ MOISÉS PRO", 401, {"WWW-Authenticate": 'Basic realm="ARRAIZ PRO"'})
+
 
 ESTADO = {
     "vela_id": None,
@@ -589,6 +600,10 @@ def api_test_tg():
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
     registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Rebote/Retesteo + 24/7) activo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
+@app.route("/ping")
+def ping():
+    return "OK", 200
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
