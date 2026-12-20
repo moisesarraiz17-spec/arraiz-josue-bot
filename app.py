@@ -22,7 +22,7 @@ ESTADO = {
     "vela_id": None,
     "tipo": "neutro",
     "senal": "ESPERANDO PREAVISO / VENTANA",
-    "detalle": "Analizando 15m -> 5m -> 1m, Impulso Real y Volume Delta...",
+    "detalle": "Analizando soportes y resistencias 15m / 5m + Volume Delta...",
     "confirmacion": None,
     "invalidacion": None,
     "modo": "",
@@ -137,7 +137,7 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
         ESTADO["vela_id"] = open_time_ms
         ESTADO["tipo"] = "neutro"
         ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:40)"
-        ESTADO["detalle"] = "Midiendo jerarquía 15M -> 5M -> 1M antes de abrir gatillo..."
+        ESTADO["detalle"] = "Midiendo niveles 15M y 5M antes de abrir gatillo..."
         ESTADO["confirmacion"] = round(open_5m, 2)
         ESTADO["invalidacion"] = round(low_5m, 2)
         ESTADO["modo"] = ""
@@ -170,50 +170,47 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     mecha_sup = high_5m - max(open_5m, close_5m)
     mecha_inf = min(open_5m, close_5m) - low_5m
 
-    flujo_up = cuerpo_up >= 13.0 and delta_actual > 1.1 and imbalance >= 39.0 and mecha_sup <= cuerpo_up * 0.45
-    flujo_down = cuerpo_down >= 13.0 and delta_actual < -1.1 and imbalance <= 61.0 and mecha_inf <= cuerpo_down * 0.45
+    flujo_up = cuerpo_up >= 9.5 and delta_actual > 0.6 and imbalance >= 36.0 and mecha_sup <= cuerpo_up * 0.55
+    flujo_down = cuerpo_down >= 9.5 and delta_actual < -0.6 and imbalance <= 64.0 and mecha_inf <= cuerpo_down * 0.55
 
-    def evaluar_nivel(sup_lvl, res_lvl, tag, margen_espacio):
-        espacio_arriba = ((res_15m - close_5m) >= 28.0 or close_5m > res_15m + 10.0) and ((res_5m - close_5m) >= 26.0 or close_5m > res_5m + 10.0)
-        espacio_abajo = ((close_5m - sup_15m) >= 28.0 or close_5m < sup_15m - 10.0) and ((close_5m - sup_5m) >= 26.0 or close_5m < sup_5m - 10.0)
+    toco_sup_15 = low_5m <= sup_15m + 12.0 or low_prev <= sup_15m + 10.0
+    toco_sup_5 = low_5m <= sup_5m + 12.0 or low_prev <= sup_5m + 10.0
+    toco_res_15 = high_5m >= res_15m - 12.0 or high_prev >= res_15m - 10.0
+    toco_res_5 = high_5m >= res_5m - 12.0 or high_prev >= res_5m - 10.0
 
-        s_up, m_up = False, ""
-        if flujo_up:
-            falsa_up = (low_5m <= sup_lvl + 8.0 or low_prev <= sup_lvl + 5.0) and close_5m > sup_lvl + 8.0 and close_5m > open_5m and espacio_arriba
-            ruptura_up = close_prev <= res_lvl and close_5m > res_lvl + 12.0 and ((res_15m - close_5m) >= 25.0 or close_5m > res_15m + 10.0)
-            rebote_up = (low_5m <= sup_lvl + 18.0 or low_prev <= sup_lvl + 15.0) and (res_lvl - close_5m) >= margen_espacio and espacio_arriba
-            if falsa_up:
-                s_up, m_up = True, f"Falsa Ruptura Alcista {tag}"
-            elif ruptura_up:
-                s_up, m_up = True, f"Ruptura Alcista {tag}"
-            elif rebote_up:
-                s_up, m_up = True, f"Rebote Soporte {tag}"
+    rompio_res_15 = close_5m > res_15m + 8.0
+    rompio_res_5 = close_5m > res_5m + 8.0
+    rompio_sup_15 = close_5m < sup_15m - 8.0
+    rompio_sup_5 = close_5m < sup_5m - 8.0
 
-        s_down, m_down = False, ""
-        if flujo_down:
-            falsa_down = (high_5m >= res_lvl - 8.0 or high_prev >= res_lvl - 5.0) and close_5m < res_lvl - 8.0 and close_5m < open_5m and espacio_abajo
-            ruptura_down = close_prev >= sup_lvl and close_5m < sup_lvl - 12.0 and ((close_5m - sup_15m) >= 25.0 or close_5m < sup_15m - 10.0)
-            rebote_down = (high_5m >= res_lvl - 18.0 or high_prev >= res_lvl - 15.0) and (close_5m - sup_lvl) >= margen_espacio and espacio_abajo
-            if falsa_down:
-                s_down, m_down = True, f"Falsa Ruptura Bajista {tag}"
-            elif ruptura_down:
-                s_down, m_down = True, f"Ruptura Bajista {tag}"
-            elif rebote_down:
-                s_down, m_down = True, f"Rebote Resistencia {tag}"
+    chocando_techo = ((res_15m - close_5m) <= 14.0 and not rompio_res_15) or ((res_5m - close_5m) <= 14.0 and not rompio_res_5)
+    chocando_piso = ((close_5m - sup_15m) <= 14.0 and not rompio_sup_15) or ((close_5m - sup_5m) <= 14.0 and not rompio_sup_5)
 
-        return s_up, m_up, s_down, m_down
+    senal_up, modo_up = False, ""
+    if flujo_up and not chocando_techo:
+        if toco_sup_15 and close_5m > sup_15m + 4.0:
+            senal_up, modo_up = True, "Rebote / Falsa Ruptura Soporte 15M"
+        elif toco_sup_5 and close_5m > sup_5m + 4.0:
+            senal_up, modo_up = True, "Rebote / Falsa Ruptura Soporte 5M"
+        elif rompio_res_15:
+            senal_up, modo_up = True, "Ruptura Alcista 15M"
+        elif rompio_res_5 and ((res_15m - close_5m) >= 15.0 or close_5m > res_15m):
+            senal_up, modo_up = True, "Ruptura Alcista 5M"
+        else:
+            senal_up, modo_up = True, "Impulso Continuo UP"
 
-    senal_up, modo_up, senal_down, modo_down = False, "", False, ""
-    for sup_l, res_l, tag_l, marg_l in [
-        (sup_15m, res_15m, "15M", 28.0),
-        (sup_5m, res_5m, "5M", 26.0),
-        (sup_1m, res_1m, "1M", 20.0),
-    ]:
-        u, mu, d, md = evaluar_nivel(sup_l, res_l, tag_l, marg_l)
-        if u and not senal_up:
-            senal_up, modo_up = True, mu
-        if d and not senal_down:
-            senal_down, modo_down = True, md
+    senal_down, modo_down = False, ""
+    if flujo_down and not chocando_piso:
+        if toco_res_15 and close_5m < res_15m - 4.0:
+            senal_down, modo_down = True, "Rebote / Falsa Ruptura Resistencia 15M"
+        elif toco_res_5 and close_5m < res_5m - 4.0:
+            senal_down, modo_down = True, "Rebote / Falsa Ruptura Resistencia 5M"
+        elif rompio_sup_15:
+            senal_down, modo_down = True, "Ruptura Bajista 15M"
+        elif rompio_sup_5 and ((close_5m - sup_15m) >= 15.0 or close_5m < sup_15m):
+            senal_down, modo_down = True, "Ruptura Bajista 5M"
+        else:
+            senal_down, modo_down = True, "Impulso Continuo DOWN"
 
     radar_msg = ""
     if abs(close_5m - res_15m) <= 18.0 or high_5m >= res_15m - 8.0:
@@ -259,10 +256,10 @@ def obtener_datos_binance(tf="5m"):
 
     en_ventana_optima = 65 <= restante_seg <= 280
     distancia_apertura = abs(close_5m - open_5m)
-    pago_saludable = distancia_apertura <= 85.0
+    pago_saludable = distancia_apertura <= 140.0
     en_pausa = ahora_seg < ESTADO["pausa_hasta"]
 
-    preaviso = "Evaluando 6 Escenarios Simétricos en paralelo (15M / 5M / 1M) + Delta."
+    preaviso = "Flujo continuo respetando Soportes y Resistencias 15M / 5M."
 
     if en_pausa:
         min_rest = max(1, (ESTADO["pausa_hasta"] - ahora_seg) // 60)
@@ -413,7 +410,7 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
     <div id="detalleTxt" style="font-size:12px; font-weight:400; margin-top:5px; color:#c9d1d9;">--</div>
   </div>
   <div class="preaviso-card">
-    <div class="lbl" style="color:#e3b341; font-weight:700;">MOTOR SIMÉTRICO • 15M | 5M | 1M</div>
+    <div class="lbl" style="color:#e3b341; font-weight:700;">FLUJO CONTINUO • NIVELES 15M & 5M</div>
     <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando flujo en vivo...</div>
   </div>
   <div class="card">
@@ -653,7 +650,7 @@ def api_datos():
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Simétrico UP/DOWN + Escudos + 24/7) activo.", enviar_tg=True)
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Flujo Continuo + Niveles 15M/5M + 24/7) activo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
