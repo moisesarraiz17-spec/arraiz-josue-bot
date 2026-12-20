@@ -22,7 +22,7 @@ ESTADO = {
     "vela_id": None,
     "tipo": "neutro",
     "senal": "ESPERANDO PREAVISO / VENTANA",
-    "detalle": "Analizando soportes y resistencias 15m / 5m + Volume Delta...",
+    "detalle": "Analizando niveles 15m / 5m + rupturas de racha...",
     "confirmacion": None,
     "invalidacion": None,
     "modo": "",
@@ -144,7 +144,7 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
         ESTADO["telegram_enviado"] = False
         ESTADO["radar_enviado"] = False
         ESTADO["retroceso_avisado"] = False
-def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
+def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual, ema9_actual):
     v_actual = r5[-1]
     open_5m, high_5m, low_5m, close_5m = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
     v_prev = r5[-2]
@@ -170,8 +170,8 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     mecha_sup = high_5m - max(open_5m, close_5m)
     mecha_inf = min(open_5m, close_5m) - low_5m
 
-    flujo_up = cuerpo_up >= 9.5 and delta_actual > 0.6 and imbalance >= 36.0 and mecha_sup <= cuerpo_up * 0.55
-    flujo_down = cuerpo_down >= 9.5 and delta_actual < -0.6 and imbalance <= 64.0 and mecha_inf <= cuerpo_down * 0.55
+    flujo_up = cuerpo_up >= 10.0 and delta_actual > 0.7 and imbalance >= 37.0 and mecha_sup <= cuerpo_up * 0.50
+    flujo_down = cuerpo_down >= 10.0 and delta_actual < -0.7 and imbalance <= 63.0 and mecha_inf <= cuerpo_down * 0.50
 
     toco_sup_15 = low_5m <= sup_15m + 12.0 or low_prev <= sup_15m + 10.0
     toco_sup_5 = low_5m <= sup_5m + 12.0 or low_prev <= sup_5m + 10.0
@@ -183,34 +183,34 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     rompio_sup_15 = close_5m < sup_15m - 8.0
     rompio_sup_5 = close_5m < sup_5m - 8.0
 
-    chocando_techo = ((res_15m - close_5m) <= 14.0 and not rompio_res_15) or ((res_5m - close_5m) <= 14.0 and not rompio_res_5)
-    chocando_piso = ((close_5m - sup_15m) <= 14.0 and not rompio_sup_15) or ((close_5m - sup_5m) <= 14.0 and not rompio_sup_5)
+    chocando_techo = ((res_15m - close_5m) <= 15.0 and not rompio_res_15) or ((res_5m - close_5m) <= 15.0 and not rompio_res_5)
+    chocando_piso = ((close_5m - sup_15m) <= 15.0 and not rompio_sup_15) or ((close_5m - sup_5m) <= 15.0 and not rompio_sup_5)
 
     senal_up, modo_up = False, ""
     if flujo_up and not chocando_techo:
-        if toco_sup_15 and close_5m > sup_15m + 4.0:
+        if toco_sup_15 and close_5m > sup_15m + 5.0:
             senal_up, modo_up = True, "Rebote / Falsa Ruptura Soporte 15M"
-        elif toco_sup_5 and close_5m > sup_5m + 4.0:
+        elif toco_sup_5 and close_5m > sup_5m + 5.0:
             senal_up, modo_up = True, "Rebote / Falsa Ruptura Soporte 5M"
         elif rompio_res_15:
             senal_up, modo_up = True, "Ruptura Alcista 15M"
-        elif rompio_res_5 and ((res_15m - close_5m) >= 15.0 or close_5m > res_15m):
+        elif rompio_res_5 and ((res_15m - close_5m) >= 16.0 or close_5m > res_15m):
             senal_up, modo_up = True, "Ruptura Alcista 5M"
-        else:
-            senal_up, modo_up = True, "Impulso Continuo UP"
+        elif close_5m > high_prev + 3.0 and close_5m > ema9_actual and ((res_15m - close_5m) >= 18.0) and ((res_5m - close_5m) >= 16.0):
+            senal_up, modo_up = True, "Ruptura Vela Previa UP"
 
     senal_down, modo_down = False, ""
     if flujo_down and not chocando_piso:
-        if toco_res_15 and close_5m < res_15m - 4.0:
+        if toco_res_15 and close_5m < res_15m - 5.0:
             senal_down, modo_down = True, "Rebote / Falsa Ruptura Resistencia 15M"
-        elif toco_res_5 and close_5m < res_5m - 4.0:
+        elif toco_res_5 and close_5m < res_5m - 5.0:
             senal_down, modo_down = True, "Rebote / Falsa Ruptura Resistencia 5M"
         elif rompio_sup_15:
             senal_down, modo_down = True, "Ruptura Bajista 15M"
-        elif rompio_sup_5 and ((close_5m - sup_15m) >= 15.0 or close_5m < sup_15m):
+        elif rompio_sup_5 and ((close_5m - sup_15m) >= 16.0 or close_5m < sup_15m):
             senal_down, modo_down = True, "Ruptura Bajista 5M"
-        else:
-            senal_down, modo_down = True, "Impulso Continuo DOWN"
+        elif close_5m < low_prev - 3.0 and close_5m < ema9_actual and ((close_5m - sup_15m) >= 18.0) and ((close_5m - sup_5m) >= 16.0):
+            senal_down, modo_down = True, "Ruptura Vela Previa DOWN"
 
     radar_msg = ""
     if abs(close_5m - res_15m) <= 18.0 or high_5m >= res_15m - 8.0:
@@ -252,14 +252,14 @@ def obtener_datos_binance(tf="5m"):
     cierres_5m = [float(x[4]) for x in r5]
     ema9_actual = round(calcular_ema(cierres_5m, 9)[-1], 2)
 
-    senal_up, modo_up, senal_down, modo_down, niv = evaluar_6_escenarios(r1, r5, r15, depth, delta_actual)
+    senal_up, modo_up, senal_down, modo_down, niv = evaluar_6_escenarios(r1, r5, r15, depth, delta_actual, ema9_actual)
 
     en_ventana_optima = 65 <= restante_seg <= 280
     distancia_apertura = abs(close_5m - open_5m)
     pago_saludable = distancia_apertura <= 140.0
     en_pausa = ahora_seg < ESTADO["pausa_hasta"]
 
-    preaviso = "Flujo continuo respetando Soportes y Resistencias 15M / 5M."
+    preaviso = "Rebotes / Rupturas 15M & 5M + Ruptura de Vela Previa."
 
     if en_pausa:
         min_rest = max(1, (ESTADO["pausa_hasta"] - ahora_seg) // 60)
@@ -410,7 +410,7 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
     <div id="detalleTxt" style="font-size:12px; font-weight:400; margin-top:5px; color:#c9d1d9;">--</div>
   </div>
   <div class="preaviso-card">
-    <div class="lbl" style="color:#e3b341; font-weight:700;">FLUJO CONTINUO • NIVELES 15M & 5M</div>
+    <div class="lbl" style="color:#e3b341; font-weight:700;">NIVELES 15M/5M + RACHA VELA PREVIA</div>
     <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando flujo en vivo...</div>
   </div>
   <div class="card">
@@ -650,7 +650,7 @@ def api_datos():
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Flujo Continuo + Niveles 15M/5M + 24/7) activo.", enviar_tg=True)
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Niveles 15M/5M + Racha Vela Previa + 24/7) activo.", enviar_tg=True)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
