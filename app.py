@@ -359,6 +359,95 @@ def obtener_datos_binance(tf="5m"):
         "velas": velas, "ema_serie": ema_serie, "deltas": deltas, "marcadores": ESTADO["marcadores"],
         "tg_ok": bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
     }
+HTML_PANEL_HEAD = """<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ARRAIZ • MOISÉS PRO</title>
+<script>
+document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></scr'+'ipt>');
+</script>
+<style>
+  * { box-sizing:border-box; }
+  body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:12px; }
+  .header { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #21262d; padding-bottom:10px; margin-bottom:12px; }
+  .badge { background:linear-gradient(135deg,#f1c40f,#d4ac0d); color:#000; font-weight:900; padding:4px 9px; border-radius:6px; font-size:12px; }
+  .reloj { font-size:24px; font-weight:800; color:#58a6ff; line-height:1; text-align:right; }
+  .win-tag { font-size:10px; color:#8b949e; margin-top:2px; text-align:right; }
+  .card { background:#131722; border:1px solid #2a2e39; border-radius:12px; padding:12px; margin-bottom:10px; }
+  .precio-row { display:flex; justify-content:space-between; align-items:center; }
+  .precio { font-size:28px; font-weight:800; }
+  .lbl { font-size:10px; color:#8b949e; text-transform:uppercase; }
+  .val { font-size:14px; font-weight:700; margin-top:2px; }
+  .senal-box { text-align:center; padding:14px; border-radius:12px; font-weight:800; font-size:17px; border:2px dashed #484f58; }
+  .up { background:rgba(30,132,73,0.22); border:2px solid #2ea043; color:#3fb950; }
+  .down { background:rgba(169,50,38,0.22); border:2px solid #f85149; color:#ff7b72; }
+  .neutro { background:rgba(212,172,13,0.08); border-color:#d4ac0d; color:#e3b341; }
+  .preaviso-card { background:#161b26; border-left:4px solid #e3b341; padding:10px 12px; border-radius:8px; margin-bottom:10px; font-size:12px; }
+  .toolbar { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
+  .btn { background:#1e222d; color:#d1d4dc; border:1px solid #363a45; padding:6px 10px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; }
+  .btn.active { background:#2962ff; color:#fff; border-color:#2962ff; }
+  .btn-tg { background:#1b4332; color:#52b788; border-color:#2d6a4f; }
+  #chart-wrap { width:100%; height:310px; border-radius:8px; overflow:hidden; position:relative; }
+  #delta-wrap { width:100%; height:95px; border-radius:8px; overflow:hidden; margin-top:4px; border-top:1px solid #2a2e39; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .box { background:#0d1117; padding:9px; border-radius:8px; border:1px solid #21262d; }
+  .aviso-item { background:#0d1117; border:1px solid #21262d; border-left:3px solid #e3b341; padding:8px 10px; border-radius:6px; margin-top:6px; font-size:12px; }
+  .aviso-up { border-left-color:#3fb950; }
+  .aviso-down { border-left-color:#ff7b72; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div><span class="badge">AM PRO</span> <strong>ARRAIZ • MOISÉS PRO</strong></div>
+    <div><div id="reloj" class="reloj">05:00</div><div id="winTag" class="win-tag">VENTANA 04:40 - 01:05</div></div>
+  </div>
+  <div class="card precio-row">
+    <div><div class="lbl">BTCUSDT.P EN VIVO</div><div id="precio" class="precio">--</div></div>
+    <div style="text-align:center;"><div class="lbl">MICRO-EMA 9</div><div id="ema9" class="val" style="color:#f39c12;">--</div></div>
+    <div style="text-align:right;"><div class="lbl">APERTURA 5M</div><div id="open5m" class="val">--</div></div>
+  </div>
+  <div id="senalCard" class="card senal-box neutro">
+    <div id="senalTxt">CONECTANDO MOTOR...</div>
+    <div id="detalleTxt" style="font-size:12px; font-weight:400; margin-top:5px; color:#c9d1d9;">--</div>
+  </div>
+  <div class="preaviso-card">
+    <div class="lbl" style="color:#e3b341; font-weight:700;">MOTOR SIMÉTRICO • 15M | 5M | 1M</div>
+    <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando flujo en vivo...</div>
+  </div>
+  <div class="card">
+    <div class="toolbar">
+      <div>
+        <button id="btn1m" class="btn" onclick="cambiarTF('1m')">1M</button>
+        <button id="btn5m" class="btn active" onclick="cambiarTF('5m')">5M</button>
+        <button id="btn15m" class="btn" onclick="cambiarTF('15m')">15M</button>
+        <button id="btnNiveles" class="btn active" onclick="toggleNiveles()">Niveles TV</button>
+      </div>
+      <div>
+        <button class="btn" onclick="centrarGrafico()">Centrar</button>
+        <button class="btn btn-tg" onclick="probarTelegram()">Probar TG</button>
+      </div>
+    </div>
+    <div id="chart-wrap"></div>
+    <div class="lbl" style="margin-top:6px;">VOLUME DELTA REAL (COMPRAS VS VENTAS BINANCE)</div>
+    <div id="delta-wrap"></div>
+  </div>
+  <div class="card grid">
+    <div class="box"><div class="lbl">Confirmación Patrón</div><div id="conf" class="val" style="color:#e3b341;">--</div></div>
+    <div class="box"><div class="lbl">Invalidación Patrón</div><div id="inval" class="val" style="color:#ff7b72;">--</div></div>
+    <div class="box"><div class="lbl">Volume Delta 5m</div><div id="delta" class="val">--</div></div>
+    <div class="box"><div class="lbl">Libro Órdenes (Bids)</div><div id="imb" class="val">--</div></div>
+    <div class="box"><div class="lbl">Resistencia 15m / 5m</div><div id="res" class="val" style="color:#58a6ff;">--</div></div>
+    <div class="box"><div class="lbl">Soporte 15m / 5m</div><div id="sup" class="val" style="color:#58a6ff;">--</div></div>
+  </div>
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong style="font-size:13px;">🔔 Centro de Avisos & Telegram</strong>
+      <span id="tgStatus" class="lbl">--</span>
+    </div>
+    <div id="listaAvisos" style="margin-top:6px; color:#8b949e; font-size:12px;">Sin alertas recientes.</div>
+  </div>"""
 HTML_PANEL_JS_1 = """
 <script>
 let tfActual = '5m';
@@ -563,15 +652,9 @@ def api_datos():
 @requires_auth
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        return jsonify({"mensaje": "Faltan variables TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso(
-        "Prueba de Conexión",
-        "up",
-        "📡 PRUEBA DE RADAR & TELEGRAM OK",
-        "ARRAIZ • MOISÉS PRO conectado en vivo.",
-        enviar_tg=True
-    )
-    return jsonify({"mensaje": "Alerta de prueba enviada a Telegram."})
+        return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "ARRAIZ • MOISÉS PRO (Simétrico UP/DOWN + Escudos + 24/7) activo.", enviar_tg=True)
+    return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
