@@ -25,7 +25,7 @@ ESTADO = {
     "tipo": "neutro",
     "calidad": "",
     "senal": "ESPERANDO ESTRUCTURA / VENTANA",
-    "detalle": "Analizando Caja Multi-Vela (18v) + Volumen + EMAs 9/21/50...",
+    "detalle": "Analizando Caja Multi-Vela (18v) + Fractales S/R + EMAs...",
     "confirmacion": None,
     "invalidacion": None,
     "entrada": None,
@@ -182,12 +182,29 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
         ESTADO["tipo"] = "neutro"
         ESTADO["calidad"] = ""
         ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:40)"
-        ESTADO["detalle"] = "Midiendo Caja Estructural (18v) y flujo inicial..."
+        ESTADO["detalle"] = "Midiendo Caja Estructural (18v) + Fractales S/R..."
         ESTADO["entrada"] = None
         ESTADO["modo"] = ""
         ESTADO["telegram_enviado"] = False
         ESTADO["radar_enviado"] = False
         ESTADO["retroceso_avisado"] = False
+def detectar_sr_fractales(r5):
+    velas = r5[:-1]
+    n = len(velas)
+    resistencias = []
+    soportes = []
+    for i in range(2, n - 2):
+        h = float(velas[i][2])
+        l = float(velas[i][3])
+        t_sec = int(velas[i][0]) // 1000
+        if h >= float(velas[i-1][2]) and h >= float(velas[i-2][2]) and h >= float(velas[i+1][2]) and h >= float(velas[i+2][2]):
+            if not any(abs(h - r["precio"]) < 25.0 for r in resistencias):
+                resistencias.append({"precio": round(h, 2), "time": t_sec})
+        if l <= float(velas[i-1][3]) and l <= float(velas[i-2][3]) and l <= float(velas[i+1][3]) and l <= float(velas[i+2][3]):
+            if not any(abs(l - s["precio"]) < 25.0 for s in soportes):
+                soportes.append({"precio": round(l, 2), "time": t_sec})
+    return resistencias[-4:], soportes[-4:]
+
 def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50):
     v_actual = r5[-1]
     open_5m, high_5m, low_5m, close_5m = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
@@ -195,6 +212,12 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50):
 
     v_prev = r5[-2]
     open_prev, high_prev, low_prev, close_prev = float(v_prev[1]), float(v_prev[2]), float(v_prev[3]), float(v_prev[4])
+
+    res_sr, sup_sr = detectar_sr_fractales(r5)
+    cerca_sup_sr = any(abs(low_5m - s["precio"]) <= 18.0 or abs(low_prev - s["precio"]) <= 18.0 for s in sup_sr)
+    cerca_res_sr = any(abs(high_5m - r["precio"]) <= 18.0 or abs(high_prev - r["precio"]) <= 18.0 for r in res_sr)
+    rompio_res_sr = any(open_5m <= r["precio"] and close_5m > r["precio"] + 5.0 for r in res_sr)
+    rompio_sup_sr = any(open_5m >= s["precio"] and close_5m < s["precio"] - 5.0 for s in sup_sr)
 
     ventana_caja = r5[-19:-1]
     techo_caja = round(max(float(x[2]) for x in ventana_caja), 2)
@@ -209,7 +232,6 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50):
     bids_vol = sum(float(b[1]) for b in depth.get("bids", []))
     asks_vol = sum(float(a[1]) for a in depth.get("asks", []))
     imbalance = round((bids_vol / (bids_vol + asks_vol)) * 100, 1) if (bids_vol + asks_vol) > 0 else 50.0
-
     cuerpo_up = close_5m - open_5m
     cuerpo_down = open_5m - close_5m
     mecha_sup = high_5m - max(open_5m, close_5m)
@@ -236,31 +258,31 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50):
     if not mercado_muerto and flujo_up:
         if rompio_techo_caja:
             senal_up = True
-            modo_up = "Ruptura Techo Caja Estructural"
-            calidad_up = "CONFIABLE" if (emas_alcistas and delta_actual >= 2.5 and imbalance >= 48.0) else "ALTO RIESGO"
-        elif toco_piso_caja and close_5m > piso_caja + 8.0:
+            modo_up = "Ruptura Techo Caja + S/R" if rompio_res_sr else "Ruptura Techo Caja Estructural"
+            calidad_up = "CONFIABLE" if (emas_alcistas and (delta_actual >= 2.2 or rompio_res_sr)) else "ALTO RIESGO"
+        elif (toco_piso_caja or cerca_sup_sr) and close_5m > piso_caja + 6.0:
             senal_up = True
-            modo_up = "Absorción / Giro en Piso Caja"
-            calidad_up = "CONFIABLE" if (close_5m > ema9 and delta_actual >= 2.5) else "ALTO RIESGO"
+            modo_up = "Rebote en Soporte S/R + Caja" if cerca_sup_sr else "Absorción / Giro en Piso Caja"
+            calidad_up = "CONFIABLE" if ((close_5m > ema9 or cerca_sup_sr) and delta_actual >= 2.0) else "ALTO RIESGO"
         elif close_5m > high_prev + 4.0 and (techo_caja - close_5m) >= 22.0 and emas_alcistas:
             senal_up = True
-            modo_up = "Continuación Alcista en Caja"
-            calidad_up = "CONFIABLE" if (ema21 > ema50 and delta_actual >= 2.5) else "ALTO RIESGO"
+            modo_up = "Ruptura Resistencia S/R en Caja" if rompio_res_sr else "Continuación Alcista en Caja"
+            calidad_up = "CONFIABLE" if ((ema21 > ema50 or rompio_res_sr) and delta_actual >= 2.3) else "ALTO RIESGO"
 
     senal_down, modo_down, calidad_down = False, "", ""
     if not mercado_muerto and flujo_down:
         if rompio_piso_caja:
             senal_down = True
-            modo_down = "Ruptura Piso Caja Estructural"
-            calidad_down = "CONFIABLE" if (emas_bajistas and delta_actual <= -2.5 and imbalance <= 52.0) else "ALTO RIESGO"
-        elif toco_techo_caja and close_5m < techo_caja - 8.0:
+            modo_down = "Ruptura Piso Caja + S/R" if rompio_sup_sr else "Ruptura Piso Caja Estructural"
+            calidad_down = "CONFIABLE" if (emas_bajistas and (delta_actual <= -2.2 or rompio_sup_sr)) else "ALTO RIESGO"
+        elif (toco_techo_caja or cerca_res_sr) and close_5m < techo_caja - 6.0:
             senal_down = True
-            modo_down = "Rechazo / Giro en Techo Caja"
-            calidad_down = "CONFIABLE" if (close_5m < ema9 and delta_actual <= -2.5) else "ALTO RIESGO"
+            modo_down = "Rechazo en Resistencia S/R + Caja" if cerca_res_sr else "Rechazo / Giro en Techo Caja"
+            calidad_down = "CONFIABLE" if ((close_5m < ema9 or cerca_res_sr) and delta_actual <= -2.0) else "ALTO RIESGO"
         elif close_5m < low_prev - 4.0 and (close_5m - piso_caja) >= 22.0 and emas_bajistas:
             senal_down = True
-            modo_down = "Continuación Bajista en Caja"
-            calidad_down = "CONFIABLE" if (ema21 < ema50 and delta_actual <= -2.5) else "ALTO RIESGO"
+            modo_down = "Ruptura Soporte S/R en Caja" if rompio_sup_sr else "Continuación Bajista en Caja"
+            calidad_down = "CONFIABLE" if ((ema21 < ema50 or rompio_sup_sr) and delta_actual <= -2.3) else "ALTO RIESGO"
 
     radar_msg = ""
     if not mercado_muerto:
@@ -268,6 +290,10 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50):
             radar_msg = f"BTC en Zona Confirmación Patrón ({techo_caja}) | Precio: {round(close_5m, 2)}"
         elif low_5m <= zona_piso and close_5m >= piso_caja - 10.0:
             radar_msg = f"BTC en Zona Invalidación Patrón ({piso_caja}) | Precio: {round(close_5m, 2)}"
+        elif cerca_res_sr:
+            radar_msg = f"BTC tocando Resistencia Fractal S/R ({res_sr[-1]['precio']}) | Precio: {round(close_5m, 2)}"
+        elif cerca_sup_sr:
+            radar_msg = f"BTC tocando Soporte Fractal S/R ({sup_sr[-1]['precio']}) | Precio: {round(close_5m, 2)}"
 
     datos_caja = {
         "techo_caja": techo_caja,
@@ -276,7 +302,9 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50):
         "t_inicio_caja": t_inicio_caja,
         "imbalance": imbalance,
         "mercado_muerto": mercado_muerto,
-        "radar_msg": radar_msg
+        "radar_msg": radar_msg,
+        "res_sr": res_sr,
+        "sup_sr": sup_sr
     }
     return senal_up, modo_up, calidad_up, senal_down, modo_down, calidad_down, datos_caja
 def obtener_datos_binance(tf="5m"):
@@ -316,7 +344,7 @@ def obtener_datos_binance(tf="5m"):
     pago_saludable = distancia_apertura <= 130.0
     en_pausa = ESTADO["pausa_manual"] or (ahora_seg < ESTADO["pausa_hasta"])
 
-    preaviso = f"Caja 18v: {caja['piso_caja']} - {caja['techo_caja']} (Amplitud {caja['amplitud_caja']} USD)"
+    preaviso = f"Caja 18v: {caja['piso_caja']} - {caja['techo_caja']} | S/R Fractales activos"
     if en_pausa:
         if ESTADO["pausa_manual"]:
             ESTADO["senal"] = "⏸️ BOT PAUSADO DESDE TELEGRAM (/activar)"
@@ -381,7 +409,7 @@ def obtener_datos_binance(tf="5m"):
                     info_libro = f"Bids: {caja['imbalance']}%" if es_up else f"Asks: {round(100 - caja['imbalance'], 1)}%"
                     if calidad == "CONFIABLE":
                         encabezado = f"🟢🟢 SEÑAL CONFIABLE • ENTRADA {dir_txt} 🟢🟢" if es_up else f"🔴🔴 SEÑAL CONFIABLE • ENTRADA {dir_txt} 🔴🔴"
-                        etiqueta_cal = "💎 Calidad: ALTA CONFIANZA (Estructura + Volumen + EMAs)"
+                        etiqueta_cal = "💎 Calidad: ALTA CONFIANZA (Estructura + Volumen + S/R)"
                     else:
                         encabezado = f"🟠⚠️ OPERACIÓN DE ALTO RIESGO • ENTRADA {dir_txt} ⚠️🟠"
                         etiqueta_cal = "🔥 Calidad: ALTO RIESGO (Giro temprano / EMAs aún en contra)"
@@ -476,6 +504,7 @@ def obtener_datos_binance(tf="5m"):
         "en_ventana": en_ventana_optima, "delta": delta_actual, "imbalance": caja["imbalance"],
         "ema9": ema9_actual, "ema21": ema21_actual, "ema50": ema50_actual,
         "techo_caja": caja["techo_caja"], "piso_caja": caja["piso_caja"], "t_inicio_caja": caja["t_inicio_caja"],
+        "res_sr": caja["res_sr"], "sup_sr": caja["sup_sr"],
         "senal": ESTADO["senal"], "tipo": ESTADO["tipo"], "calidad": ESTADO["calidad"],
         "confirmacion": ESTADO["confirmacion"], "invalidacion": ESTADO["invalidacion"], "entrada": ESTADO["entrada"],
         "detalle": ESTADO["detalle"], "preaviso": preaviso, "avisos": ESTADO["avisos"],
@@ -509,9 +538,10 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
   .down { background:rgba(169,50,38,0.22); border:2px solid #f85149; color:#ff7b72; }
   .neutro { background:rgba(212,172,13,0.08); border-color:#d4ac0d; color:#e3b341; }
   .preaviso-card { background:#161b26; border-left:4px solid #e3b341; padding:10px 12px; border-radius:8px; margin-bottom:10px; font-size:12px; }
-  .toolbar { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
-  .btn { background:#1e222d; color:#d1d4dc; border:1px solid #363a45; padding:6px 10px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; }
+  .toolbar { display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:8px; flex-wrap:wrap; }
+  .btn { background:#1e222d; color:#d1d4dc; border:1px solid #363a45; padding:5px 8px; border-radius:6px; font-size:11px; font-weight:600; cursor:pointer; }
   .btn.active { background:#2962ff; color:#fff; border-color:#2962ff; }
+  .btn-sr.active { background:#0284c7; color:#fff; border-color:#38bdf8; }
   .btn-tg { background:#1b4332; color:#52b788; border-color:#2d6a4f; }
   #chart-wrap { width:100%; height:310px; border-radius:8px; overflow:hidden; position:relative; }
   #delta-wrap { width:100%; height:95px; border-radius:8px; overflow:hidden; margin-top:4px; border-top:1px solid #2a2e39; }
@@ -521,7 +551,8 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
   .aviso-up { border-left-color:#3fb950; }
   .aviso-down { border-left-color:#ff7b72; }
 </style>
-</head>
+</head>"""
+HTML_PANEL_BODY = """
 <body>
   <div class="header">
     <div><span class="badge">AM PRO</span> <strong>ARRAIZ • MOISÉS PRO</strong></div>
@@ -537,20 +568,21 @@ document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/di
     <div id="detalleTxt" style="font-size:12px; font-weight:400; margin-top:5px; color:#c9d1d9;">--</div>
   </div>
   <div class="preaviso-card">
-    <div class="lbl" style="color:#e3b341; font-weight:700;">ESTRUCTURA CAJA MULTI-VELA + FLUJO REAL</div>
+    <div class="lbl" style="color:#e3b341; font-weight:700;">ESTRUCTURA CAJA MULTI-VELA + FRACTALES S/R</div>
     <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando estructura en vivo...</div>
   </div>
   <div class="card">
     <div class="toolbar">
-      <div>
+      <div style="display:flex; gap:4px; flex-wrap:wrap;">
         <button id="btn1m" class="btn" onclick="cambiarTF('1m')">1M</button>
         <button id="btn5m" class="btn active" onclick="cambiarTF('5m')">5M</button>
         <button id="btn15m" class="btn" onclick="cambiarTF('15m')">15M</button>
         <button id="btnNiveles" class="btn active" onclick="toggleNiveles()">Caja Patrón</button>
+        <button id="btnSR" class="btn btn-sr active" onclick="toggleSR()">S/R</button>
       </div>
-      <div>
+      <div style="display:flex; gap:4px;">
         <button class="btn" onclick="centrarGrafico()">Centrar</button>
-        <button class="btn btn-tg" onclick="probarTelegram()">Probar TG</button>
+        <button class="btn btn-tg" onclick="probarTelegram()">TG</button>
       </div>
     </div>
     <div id="chart-wrap"></div>
@@ -574,6 +606,7 @@ HTML_PANEL_JS_1 = """
 <script>
 let tfActual = '5m';
 let mostrarNiveles = true;
+let mostrarSR = true;
 let lineasPrecio = [];
 const chart = LightweightCharts.createChart(document.getElementById('chart-wrap'), {
   layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
@@ -608,6 +641,11 @@ function toggleNiveles() {
   document.getElementById('btnNiveles').classList.toggle('active', mostrarNiveles);
   actualizar();
 }
+function toggleSR() {
+  mostrarSR = !mostrarSR;
+  document.getElementById('btnSR').classList.toggle('active', mostrarSR);
+  actualizar();
+}
 function centrarGrafico() {
   chart.timeScale().fitContent();
   deltaChart.timeScale().fitContent();
@@ -621,12 +659,13 @@ async function probarTelegram() {
 function dibujarLineas(d) {
   lineasPrecio.forEach(l => candleSeries.removePriceLine(l));
   lineasPrecio = [];
-  if (!mostrarNiveles) return;
-  if (d.confirmacion) {
-    lineasPrecio.push(candleSeries.createPriceLine({ price: d.confirmacion, color: '#e3b341', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Confirmación' }));
-  }
-  if (d.invalidacion) {
-    lineasPrecio.push(candleSeries.createPriceLine({ price: d.invalidacion, color: '#ff7b72', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Invalidación' }));
+  if (mostrarNiveles) {
+    if (d.confirmacion) {
+      lineasPrecio.push(candleSeries.createPriceLine({ price: d.confirmacion, color: '#e3b341', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Confirmación' }));
+    }
+    if (d.invalidacion) {
+      lineasPrecio.push(candleSeries.createPriceLine({ price: d.invalidacion, color: '#ff7b72', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Invalidación' }));
+    }
   }
 }"""
 HTML_PANEL_JS_2 = """
@@ -675,12 +714,23 @@ window.addEventListener('resize', () => {
 });
 setInterval(actualizar, 2000);
 actualizar();
-</script>
+</script>"""
+HTML_PANEL_OVERLAYS = """
 <style>
   #caja-estructural-box {
     position: absolute; display: none; pointer-events: none;
     border: 1.5px dashed #F1C40F; background: rgba(241, 196, 15, 0.08);
     box-sizing: border-box; z-index: 12; border-radius: 3px;
+  }
+  #sr-overlay-layer {
+    position: absolute; inset: 0; pointer-events: none; z-index: 11; overflow: hidden;
+  }
+  .sr-ray {
+    position: absolute; height: 0; border-top: 1.5px dashed; opacity: 0.85;
+  }
+  .sr-ray span {
+    position: absolute; right: 4px; top: -13px; font-size: 9px; font-weight: 700;
+    padding: 0 3px; border-radius: 2px; background: rgba(19, 23, 34, 0.85);
   }
 </style>
 <script>
@@ -690,38 +740,85 @@ actualizar();
   const box = document.createElement('div');
   box.id = 'caja-estructural-box';
   wrap.appendChild(box);
+  const srLayer = document.createElement('div');
+  srLayer.id = 'sr-overlay-layer';
+  wrap.appendChild(srLayer);
+
   let ultDatos = null;
-  function renderCaja() {
-    if (!mostrarNiveles || !ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) {
+  function renderOverlays() {
+    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) {
       box.style.display = 'none';
+      srLayer.innerHTML = '';
       return;
     }
-    const vIni = ultDatos.velas[ultDatos.velas.length - 18];
-    const vFin = ultDatos.velas[ultDatos.velas.length - 1];
-    const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja);
-    const y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
-    const x1 = chart.timeScale().timeToCoordinate(vIni.time);
-    const x2 = chart.timeScale().timeToCoordinate(vFin.time);
-    if (y1 === null || y2 === null || x1 === null || x2 === null) { box.style.display = 'none'; return; }
-    box.style.display = 'block';
-    box.style.left = Math.min(x1, x2) + 'px';
-    box.style.width = Math.max(20, Math.abs(x2 - x1)) + 'px';
-    box.style.top = Math.min(y1, y2) + 'px';
-    box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
+    if (mostrarNiveles) {
+      const vIni = ultDatos.velas[ultDatos.velas.length - 18];
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja);
+      const y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
+      const x1 = chart.timeScale().timeToCoordinate(vIni.time);
+      const x2 = chart.timeScale().timeToCoordinate(vFin.time);
+      if (y1 !== null && y2 !== null && x1 !== null && x2 !== null) {
+        box.style.display = 'block';
+        box.style.left = Math.min(x1, x2) + 'px';
+        box.style.width = Math.max(20, Math.abs(x2 - x1)) + 'px';
+        box.style.top = Math.min(y1, y2) + 'px';
+        box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
+      } else {
+        box.style.display = 'none';
+      }
+    } else {
+      box.style.display = 'none';
+    }
+
+    srLayer.innerHTML = '';
+    if (mostrarSR && tfActual === '5m') {
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const xFin = chart.timeScale().timeToCoordinate(vFin.time);
+      const xMax = xFin !== null ? xFin + 35 : wrap.clientWidth;
+      (ultDatos.res_sr || []).forEach(r => {
+        const y = candleSeries.priceToCoordinate(r.precio);
+        const x0 = chart.timeScale().timeToCoordinate(r.time);
+        if (y !== null && x0 !== null && xMax > x0) {
+          const ray = document.createElement('div');
+          ray.className = 'sr-ray';
+          ray.style.top = y + 'px';
+          ray.style.left = Math.max(0, x0) + 'px';
+          ray.style.width = Math.max(15, xMax - Math.max(0, x0)) + 'px';
+          ray.style.borderColor = '#38bdf8';
+          ray.innerHTML = `<span style="color:#38bdf8;">R ${r.precio}</span>`;
+          srLayer.appendChild(ray);
+        }
+      });
+      (ultDatos.sup_sr || []).forEach(s => {
+        const y = candleSeries.priceToCoordinate(s.precio);
+        const x0 = chart.timeScale().timeToCoordinate(s.time);
+        if (y !== null && x0 !== null && xMax > x0) {
+          const ray = document.createElement('div');
+          ray.className = 'sr-ray';
+          ray.style.top = y + 'px';
+          ray.style.left = Math.max(0, x0) + 'px';
+          ray.style.width = Math.max(15, xMax - Math.max(0, x0)) + 'px';
+          ray.style.borderColor = '#2dd4bf';
+          ray.innerHTML = `<span style="color:#2dd4bf;">S ${s.precio}</span>`;
+          srLayer.appendChild(ray);
+        }
+      });
+    }
   }
   const origDibujar = dibujarLineas;
   dibujarLineas = function(d) {
     ultDatos = d;
     origDibujar(d);
-    renderCaja();
+    renderOverlays();
   };
-  chart.timeScale().subscribeVisibleLogicalRangeChange(renderCaja);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(renderOverlays);
 })();
 </script>
 </body>
 </html>"""
 
-HTML_PANEL = HTML_PANEL_HEAD + HTML_PANEL_JS_1 + HTML_PANEL_JS_2
+HTML_PANEL = HTML_PANEL_HEAD + HTML_PANEL_BODY + HTML_PANEL_JS_1 + HTML_PANEL_JS_2 + HTML_PANEL_OVERLAYS
 def escuchar_comandos_telegram():
     ultimo_id = 0
     while True:
@@ -745,7 +842,7 @@ def escuchar_comandos_telegram():
                     elif texto == "/activar":
                         ESTADO["pausa_manual"] = False
                         ESTADO["pausa_hasta"] = 0
-                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\nEscaneando Caja Multi-Vela + Volumen + EMAs.")
+                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\nEscaneando Caja Multi-Vela + Fractales S/R + EMAs.")
                     elif texto == "/estado":
                         total = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
                         ef = round((ESTADO["wins_hoy"] / total) * 100, 1) if total > 0 else 0.0
@@ -799,11 +896,11 @@ def api_test_tg():
     msg_prueba = (
         f"🟢🟢 CONEXIÓN TELEGRAM ACTIVA ✅ 🟢🟢\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💎 Sistema: Caja Multi-Vela + Volumen + 3 EMAs\n"
+        f"💎 Sistema: Caja Multi-Vela + Fractales S/R + 3 EMAs\n"
         f"🛡️ Antiduplicado en disco activo\n"
         f"📲 Comandos disponibles: /estado | /pausa | /activar"
     )
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "Motor Híbrido + Antiduplicado listo.", msg_tg=msg_prueba)
+    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "Motor Híbrido + Fractales S/R listo.", msg_tg=msg_prueba)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
