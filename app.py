@@ -173,41 +173,41 @@ def evaluar_6_escenarios(r1, r5, r15, depth, delta_actual):
     flujo_up = cuerpo_up >= 13.0 and delta_actual > 1.1 and imbalance >= 39.0 and mecha_sup <= cuerpo_up * 0.45
     flujo_down = cuerpo_down >= 13.0 and delta_actual < -1.1 and imbalance <= 61.0 and mecha_inf <= cuerpo_down * 0.45
 
-    def evaluar_nivel(sup_lvl, res_lvl, tag, margen_rebote):
-        espacio_arriba = (res_15m - close_5m) >= 20.0 or close_5m > res_15m + 10.0
-        espacio_abajo = (close_5m - sup_15m) >= 20.0 or close_5m < sup_15m - 10.0
+    def evaluar_nivel(sup_lvl, res_lvl, tag, margen_espacio):
+        espacio_arriba = ((res_15m - close_5m) >= 28.0 or close_5m > res_15m + 10.0) and ((res_5m - close_5m) >= 26.0 or close_5m > res_5m + 10.0)
+        espacio_abajo = ((close_5m - sup_15m) >= 28.0 or close_5m < sup_15m - 10.0) and ((close_5m - sup_5m) >= 26.0 or close_5m < sup_5m - 10.0)
 
         s_up, m_up = False, ""
-        if flujo_up and espacio_arriba:
-            falsa_up = (low_5m <= sup_lvl + 6.0 or low_prev < sup_lvl) and close_5m > sup_lvl + 7.0 and close_5m > open_5m
-            ruptura_up = close_prev <= res_lvl and close_5m > res_lvl + 10.0
-            rebote_up = (res_lvl - close_5m) >= margen_rebote and not (close_prev < sup_15m and close_5m < sup_15m)
+        if flujo_up:
+            falsa_up = (low_5m <= sup_lvl + 8.0 or low_prev <= sup_lvl + 5.0) and close_5m > sup_lvl + 8.0 and close_5m > open_5m and espacio_arriba
+            ruptura_up = close_prev <= res_lvl and close_5m > res_lvl + 12.0 and ((res_15m - close_5m) >= 25.0 or close_5m > res_15m + 10.0)
+            rebote_up = (low_5m <= sup_lvl + 18.0 or low_prev <= sup_lvl + 15.0) and (res_lvl - close_5m) >= margen_espacio and espacio_arriba
             if falsa_up:
                 s_up, m_up = True, f"Falsa Ruptura Alcista {tag}"
             elif ruptura_up:
                 s_up, m_up = True, f"Ruptura Alcista {tag}"
             elif rebote_up:
-                s_up, m_up = True, f"Impulso / Rebote UP {tag}"
+                s_up, m_up = True, f"Rebote Soporte {tag}"
 
         s_down, m_down = False, ""
-        if flujo_down and espacio_abajo:
-            falsa_down = (high_5m >= res_lvl - 6.0 or high_prev > res_lvl) and close_5m < res_lvl - 7.0 and close_5m < open_5m
-            ruptura_down = close_prev >= sup_lvl and close_5m < sup_lvl - 10.0
-            rebote_down = (close_5m - sup_lvl) >= margen_rebote and not (close_prev > res_15m and close_5m > res_15m)
+        if flujo_down:
+            falsa_down = (high_5m >= res_lvl - 8.0 or high_prev >= res_lvl - 5.0) and close_5m < res_lvl - 8.0 and close_5m < open_5m and espacio_abajo
+            ruptura_down = close_prev >= sup_lvl and close_5m < sup_lvl - 12.0 and ((close_5m - sup_15m) >= 25.0 or close_5m < sup_15m - 10.0)
+            rebote_down = (high_5m >= res_lvl - 18.0 or high_prev >= res_lvl - 15.0) and (close_5m - sup_lvl) >= margen_espacio and espacio_abajo
             if falsa_down:
                 s_down, m_down = True, f"Falsa Ruptura Bajista {tag}"
             elif ruptura_down:
                 s_down, m_down = True, f"Ruptura Bajista {tag}"
             elif rebote_down:
-                s_down, m_down = True, f"Impulso / Rebote DOWN {tag}"
+                s_down, m_down = True, f"Rebote Resistencia {tag}"
 
         return s_up, m_up, s_down, m_down
 
     senal_up, modo_up, senal_down, modo_down = False, "", False, ""
     for sup_l, res_l, tag_l, marg_l in [
-        (sup_15m, res_15m, "15M", 22.0),
-        (sup_5m, res_5m, "5M", 18.0),
-        (sup_1m, res_1m, "1M", 14.0),
+        (sup_15m, res_15m, "15M", 28.0),
+        (sup_5m, res_5m, "5M", 26.0),
+        (sup_1m, res_1m, "1M", 20.0),
     ]:
         u, mu, d, md = evaluar_nivel(sup_l, res_l, tag_l, marg_l)
         if u and not senal_up:
