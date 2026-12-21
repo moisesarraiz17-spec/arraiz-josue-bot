@@ -10,6 +10,7 @@ from flask import Flask, jsonify, request, render_template_string, Response
 LOCK_TG = threading.Lock()
 LOCK_FILE = "/tmp/arraiz_tg_locks.json"
 RACHA_FILE = "/tmp/arraiz_racha_diaria.json"
+INICIO_SERVIDOR = time.time()
 app = Flask(__name__)
 
 SYMBOL = "BTCUSDT"
@@ -20,7 +21,6 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 WEB_USER = os.environ.get("WEB_USER", "moises").strip()
 WEB_PASS = os.environ.get("WEB_PASS", "arraiz2026").strip()
 TZ_VE = timezone(timedelta(hours=-4))
-
 def fecha_ve():
     return datetime.now(TZ_VE).strftime("%Y-%m-%d")
 
@@ -44,20 +44,23 @@ def guardar_racha_disco(wins, loss):
         pass
 
 W_INIT, L_INIT = cargar_racha_disco()
-
 ESTADO = {
     "fecha_racha": fecha_ve(),
     "vela_id": None,
     "tipo": "neutro",
     "calidad": "",
+    "score": 0,
+    "regimen": "ANALIZANDO",
     "senal": "ESPERANDO ESTRUCTURA / VENTANA",
-    "detalle": "Analizando Caja (18v) + Fractales S/R + EMAs + Brújula 15M...",
+    "detalle": "3 Motores Independientes (Ruptura + Pullback + Rango) activos...",
     "confirmacion": None,
     "invalidacion": None,
     "entrada": None,
     "modo": "",
     "telegram_enviado": False,
     "radar_enviado": False,
+    "ultimo_radar_ts": 0,
+    "radar_activo": True,
     "retroceso_avisado": False,
     "pausa_manual": False,
     "pausa_hasta": 0,
@@ -85,6 +88,12 @@ def requires_auth(f):
 def hora_ve():
     return datetime.now(TZ_VE).strftime("%I:%M:%S %p")
 
+def formato_uptime():
+    seg = int(time.time() - INICIO_SERVIDOR)
+    hrs = seg // 3600
+    mins = (seg % 3600) // 60
+    return f"{hrs}h {mins}m"
+
 def verificar_reset_diario():
     hoy = fecha_ve()
     if ESTADO["fecha_racha"] != hoy:
@@ -93,7 +102,6 @@ def verificar_reset_diario():
         ESTADO["loss_hoy"] = 0
         ESTADO["loss_seguidos"] = 0
         guardar_racha_disco(0, 0)
-
 def ya_enviado_disco(clave_unica):
     try:
         data = {}
@@ -139,7 +147,6 @@ def registrar_aviso(categoria, direccion, titulo, subtitulo, msg_tg="", clave_un
         if clave_unica and ya_enviado_disco(clave_unica):
             return
         enviar_tg_directo(f"{msg_tg}\n🕒 {item['hora']}")
-
 def calcular_ema(valores, periodo=9):
     if not valores:
         return []
@@ -148,7 +155,62 @@ def calcular_ema(valores, periodo=9):
     for precio in valores[1:]:
         emas.append(precio * k + emas[-1] * (1 - k))
     return emas
-def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
+
+def calcular_rsi(cierres, periodo=7):
+    if len(cierres) <= periodo:
+        return 50.0
+    ganancias, perdidas = [], []
+    for i in range(1, len(cierres)):
+        dif = cierres[i] - cierres[i - 1]
+        ganancias.append(max(0.0, dif))
+        perdidas.append(max(0.0, -dif))
+    avg_g = sum(ganancias[:periodo]) / periodo
+    avg_p = sum(perdidas[:periodo]) / periodo
+    for i in range(periodo, len(ganancias)):
+        avg_g = (avg_g * (periodo - 1) + ganancias[i]) / periodo
+        avg_p = (avg_p * (periodo - 1) + perdidas[i]) / periodo
+    if avg_p == 0:
+        return 100.0
+    rs = avg_g / avg_p
+    return round(100.0 - (100.0 / (1.0 + rs)), 1)
+
+def calcular_adx(r_klines, periodo=14):
+    if len(r_klines) < periodo * 2:
+        return 20.0
+    tr_list, plus_dm, minus_dm = [], [], []
+    for i in range(1, len(r_klines)):
+        h = float(r_klines[i][2])
+        l = float(r_klines[i][3])
+        prev_h = float(r_klines[i - 1][2])
+        prev_l = float(r_klines[i - 1][3])
+        prev_c = float(r_klines[i - 1][4])
+        tr = max(h - l, abs(h - prev_c), abs(l - prev_c))
+        up_move = h - prev_h
+        down_move = prev_l - l
+        p_dm = up_move if (up_move > down_move and up_move > 0) else 0.0
+        m_dm = down_move if (down_move > up_move and down_move > 0) else 0.0
+        tr_list.append(tr)
+        plus_dm.append(p_dm)
+        minus_dm.append(m_dm)
+    atr = sum(tr_list[:periodo])
+    p_smooth = sum(plus_dm[:periodo])
+    m_smooth = sum(minus_dm[:periodo])
+    dx_list = []
+    for i in range(periodo, len(tr_list)):
+        atr = atr - (atr / periodo) + tr_list[i]
+        p_smooth = p_smooth - (p_smooth / periodo) + plus_dm[i]
+        m_smooth = m_smooth - (m_smooth / periodo) + minus_dm[i]
+        if atr > 0:
+            p_di = 100.0 * (p_smooth / atr)
+            m_di = 100.0 * (m_smooth / atr)
+            suma = p_di + m_di
+            dx = 100.0 * abs(p_di - m_di) / suma if suma > 0 else 0.0
+            dx_list.append(dx)
+    if not dx_list:
+        return 20.0
+    adx = sum(dx_list[-periodo:]) / min(len(dx_list), periodo)
+    return round(adx, 1)
+def gestionar_cambio_vela(open_time_ms, r5):
     verificar_reset_diario()
     if ESTADO["vela_id"] == open_time_ms:
         return
@@ -184,7 +246,7 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
                 f"{icono_res} RESULTADO VELA 5M: {res_txt}\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"📌 Entrada: {ESTADO['entrada']} ➡️ Cierre: {cierre_vela_operada}\n"
-                f"🧩 Patrón: {ESTADO['modo']} ({ESTADO['calidad']})\n"
+                f"🧩 Motor: {ESTADO['modo']} ({ESTADO['calidad']} • {ESTADO['score']}/100)\n"
                 f"📊 Racha hoy: {ESTADO['wins_hoy']}W - {ESTADO['loss_hoy']}L ({efectividad}%)"
             )
 
@@ -203,7 +265,7 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
                 msg_pausa = (
                     f"⏸️🛡️ ESCUDO ANTI-RACHA ACTIVADO (25 MIN)\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"⚠️ 2 Loss seguidos detectados en rango complejo.\n"
+                    f"⚠️ 2 Loss seguidos detectados.\n"
                     f"💤 Pausando alertas automáticamente para proteger capital."
                 )
                 registrar_aviso(
@@ -218,8 +280,9 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
         ESTADO["vela_id"] = open_time_ms
         ESTADO["tipo"] = "neutro"
         ESTADO["calidad"] = ""
+        ESTADO["score"] = 0
         ESTADO["senal"] = "OBSERVANDO ARRANQUE (05:00 - 04:40)"
-        ESTADO["detalle"] = "Midiendo Caja Estructural (18v) + Fractales S/R + 15M..."
+        ESTADO["detalle"] = "Calculando 3 Motores Independientes (Ruptura + Pullback + Rango)..."
         ESTADO["entrada"] = None
         ESTADO["modo"] = ""
         ESTADO["telegram_enviado"] = False
@@ -228,8 +291,7 @@ def gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5):
 def detectar_sr_fractales(r5):
     velas = r5[:-1]
     n = len(velas)
-    resistencias = []
-    soportes = []
+    resistencias, soportes = [], []
     for i in range(2, n - 2):
         h = float(velas[i][2])
         l = float(velas[i][3])
@@ -242,7 +304,7 @@ def detectar_sr_fractales(r5):
                 soportes.append({"precio": round(l, 2), "time": t_sec})
     return resistencias[-4:], soportes[-4:]
 
-def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50, ema21_15m):
+def evaluar_motor_sistematico(r5, depth, delta_actual, ema9, ema21, ema50, ema21_15m, adx, rsi7):
     v_actual = r5[-1]
     open_5m, high_5m, low_5m, close_5m = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
     vol_actual = float(v_actual[5])
@@ -264,7 +326,8 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50, ema21_1
 
     vols_previos = [float(x[5]) for x in r5[-11:-1]]
     vol_promedio = sum(vols_previos) / len(vols_previos) if vols_previos else vol_actual
-    vol_activo = vol_actual >= (vol_promedio * 0.65)
+    vol_ratio = round(vol_actual / vol_promedio, 2) if vol_promedio > 0 else 1.0
+    vol_activo = vol_ratio >= 0.65
 
     bids_vol = sum(float(b[1]) for b in depth.get("bids", []))
     asks_vol = sum(float(a[1]) for a in depth.get("asks", []))
@@ -276,28 +339,20 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50, ema21_1
     mecha_inf = min(open_5m, close_5m) - low_5m
 
     mercado_muerto = amplitud_caja < 55.0
+    regimen = "TENDENCIA" if adx >= 24.0 else "RANGO / LATERAL"
 
-    # Escudo Anti-Mecha / Anti-Sobreextensión
-    dist_ema9_up = close_5m - ema9
-    dist_ema9_down = ema9 - close_5m
-    recorrido_up = close_5m - low_5m
-    recorrido_down = high_5m - close_5m
+    sobreextendido_up = ((close_5m - ema9) > 85.0) or ((close_5m - low_5m) > 120.0)
+    sobreextendido_down = ((ema9 - close_5m) > 85.0) or ((high_5m - close_5m) > 120.0)
 
-    sobreextendido_up = (dist_ema9_up > 80.0) or (recorrido_up > 115.0)
-    sobreextendido_down = (dist_ema9_down > 80.0) or (recorrido_down > 115.0)
-
-    # Validación real del libro de órdenes (sin muros contrarios)
-    libro_ok_up = imbalance >= 32.0
-    libro_fuerte_up = imbalance >= 42.0
-    libro_ok_down = asks_pct >= 32.0
-    libro_fuerte_down = asks_pct >= 42.0
+    libro_ok_up = imbalance >= 30.0
+    libro_ok_down = asks_pct >= 30.0
 
     flujo_up = (
-        cuerpo_up >= 11.0 and delta_actual > 1.0 and vol_activo
+        cuerpo_up >= 10.0 and delta_actual > 0.8 and vol_activo
         and mecha_sup <= cuerpo_up * 0.45 and not sobreextendido_up and libro_ok_up
     )
     flujo_down = (
-        cuerpo_down >= 11.0 and delta_actual < -1.0 and vol_activo
+        cuerpo_down >= 10.0 and delta_actual < -0.8 and vol_activo
         and mecha_inf <= cuerpo_down * 0.45 and not sobreextendido_down and libro_ok_down
     )
 
@@ -306,7 +361,6 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50, ema21_1
 
     toco_piso_caja = low_5m <= zona_piso or low_prev <= zona_piso
     toco_techo_caja = high_5m >= zona_techo or high_prev >= zona_techo
-
     rompio_techo_caja = close_5m > techo_caja + 6.0
     rompio_piso_caja = close_5m < piso_caja - 6.0
 
@@ -315,66 +369,84 @@ def evaluar_sistema_hibrido(r5, depth, delta_actual, ema9, ema21, ema50, ema21_1
     tendencia_15m_up = close_5m > ema21_15m
     tendencia_15m_down = close_5m < ema21_15m
 
-    senal_up, modo_up, calidad_up = False, "", ""
-    if not mercado_muerto and flujo_up:
-        if rompio_techo_caja:
-            senal_up = True
-            modo_up = "Ruptura Techo Caja + S/R" if rompio_res_sr else "Ruptura Techo Caja Estructural"
-            es_conf = emas_alcistas and tendencia_15m_up and libro_fuerte_up and (delta_actual >= 2.2 or rompio_res_sr)
-            calidad_up = "CONFIABLE" if es_conf else "ALTO RIESGO"
-        elif (toco_piso_caja or cerca_sup_sr) and close_5m > piso_caja + 6.0 and close_5m > ema9:
-            senal_up = True
-            modo_up = "Rebote en Soporte S/R + Caja" if cerca_sup_sr else "Absorción / Giro en Piso Caja"
-            es_conf = tendencia_15m_up and libro_fuerte_up and delta_actual >= 2.0
-            calidad_up = "CONFIABLE" if es_conf else "ALTO RIESGO"
-        elif close_5m > high_prev + 4.0 and (techo_caja - close_5m) >= 22.0 and emas_alcistas:
-            senal_up = True
-            modo_up = "Ruptura Resistencia S/R en Caja" if rompio_res_sr else "Continuación Alcista en Caja"
-            es_conf = (ema21 > ema50 or rompio_res_sr) and tendencia_15m_up and libro_fuerte_up and delta_actual >= 2.3
-            calidad_up = "CONFIABLE" if es_conf else "ALTO RIESGO"
+    pullback_up = emas_alcistas and (low_5m <= ema9 + 8.0 or low_prev <= ema21 + 10.0) and close_5m > high_prev
+    pullback_down = emas_bajistas and (high_5m >= ema9 - 8.0 or high_prev >= ema21 - 10.0) and close_5m < low_prev
 
-    senal_down, modo_down, calidad_down = False, "", ""
+    def calcular_puntaje_up(es_ruptura, es_giro):
+        pts = 45
+        if tendencia_15m_up: pts += 15
+        if emas_alcistas: pts += 10
+        if imbalance >= 45.0: pts += 10
+        elif imbalance >= 38.0: pts += 5
+        if delta_actual >= 3.0: pts += 10
+        elif delta_actual >= 1.5: pts += 5
+        if (es_ruptura and vol_ratio >= 0.95) or (es_giro and rsi7 <= 40.0) or (adx >= 24.0):
+            pts += 10
+        return min(100, pts)
+
+    def calcular_puntaje_down(es_ruptura, es_giro):
+        pts = 45
+        if tendencia_15m_down: pts += 15
+        if emas_bajistas: pts += 10
+        if asks_pct >= 45.0: pts += 10
+        elif asks_pct >= 38.0: pts += 5
+        if delta_actual <= -3.0: pts += 10
+        elif delta_actual <= -1.5: pts += 5
+        if (es_ruptura and vol_ratio >= 0.95) or (es_giro and rsi7 >= 60.0) or (adx >= 24.0):
+            pts += 10
+        return min(100, pts)
+    senal_up, modo_up, cal_up, score_up = False, "", "", 0
+    if not mercado_muerto and flujo_up:
+        if rompio_techo_caja or (rompio_res_sr and vol_ratio >= 0.85):
+            senal_up = True
+            modo_up = "M1 • Ruptura Expansión (Caja + S/R)"
+            score_up = calcular_puntaje_up(True, False)
+        elif adx >= 24.0 and pullback_up:
+            senal_up = True
+            modo_up = f"M2 • Pullback Tendencia EMA 9/21 (ADX {adx})"
+            score_up = calcular_puntaje_up(False, False)
+        elif (toco_piso_caja or cerca_sup_sr) and close_5m > piso_caja + 5.0 and rsi7 <= 52.0:
+            senal_up = True
+            modo_up = f"M3 • Reversión en Soporte (RSI7 {rsi7})"
+            score_up = calcular_puntaje_up(False, True)
+        if senal_up:
+            cal_up = "CONFIABLE" if score_up >= 80 else "ALTO RIESGO"
+
+    senal_down, modo_down, cal_down, score_down = False, "", "", 0
     if not mercado_muerto and flujo_down:
-        if rompio_piso_caja:
+        if rompio_piso_caja or (rompio_sup_sr and vol_ratio >= 0.85):
             senal_down = True
-            modo_down = "Ruptura Piso Caja + S/R" if rompio_sup_sr else "Ruptura Piso Caja Estructural"
-            es_conf = emas_bajistas and tendencia_15m_down and libro_fuerte_down and (delta_actual <= -2.2 or rompio_sup_sr)
-            calidad_down = "CONFIABLE" if es_conf else "ALTO RIESGO"
-        elif (toco_techo_caja or cerca_res_sr) and close_5m < techo_caja - 6.0 and close_5m < ema9:
+            modo_down = "M1 • Ruptura Expansión (Caja + S/R)"
+            score_down = calcular_puntaje_down(True, False)
+        elif adx >= 24.0 and pullback_down:
             senal_down = True
-            modo_down = "Rechazo en Resistencia S/R + Caja" if cerca_res_sr else "Rechazo / Giro en Techo Caja"
-            es_conf = tendencia_15m_down and libro_fuerte_down and delta_actual <= -2.0
-            calidad_down = "CONFIABLE" if es_conf else "ALTO RIESGO"
-        elif close_5m < low_prev - 4.0 and (close_5m - piso_caja) >= 22.0 and emas_bajistas:
+            modo_down = f"M2 • Pullback Tendencia EMA 9/21 (ADX {adx})"
+            score_down = calcular_puntaje_down(False, False)
+        elif (toco_techo_caja or cerca_res_sr) and close_5m < techo_caja - 5.0 and rsi7 >= 48.0:
             senal_down = True
-            modo_down = "Ruptura Soporte S/R en Caja" if rompio_sup_sr else "Continuación Bajista en Caja"
-            es_conf = (ema21 < ema50 or rompio_sup_sr) and tendencia_15m_down and libro_fuerte_down and delta_actual <= -2.3
-            calidad_down = "CONFIABLE" if es_conf else "ALTO RIESGO"
+            modo_down = f"M3 • Reversión en Resistencia (RSI7 {rsi7})"
+            score_down = calcular_puntaje_down(False, True)
+        if senal_down:
+            cal_down = "CONFIABLE" if score_down >= 80 else "ALTO RIESGO"
 
     radar_msg = ""
     if not mercado_muerto:
         if high_5m >= zona_techo and close_5m <= techo_caja + 10.0:
-            radar_msg = f"BTC en Zona Confirmación Patrón ({techo_caja}) | Precio: {round(close_5m, 2)}"
+            radar_msg = f"BTC en Confirmación ({techo_caja}) | Precio: {round(close_5m, 2)} | ADX: {adx}"
         elif low_5m <= zona_piso and close_5m >= piso_caja - 10.0:
-            radar_msg = f"BTC en Zona Invalidación Patrón ({piso_caja}) | Precio: {round(close_5m, 2)}"
+            radar_msg = f"BTC en Invalidación ({piso_caja}) | Precio: {round(close_5m, 2)} | ADX: {adx}"
         elif cerca_res_sr:
-            radar_msg = f"BTC tocando Resistencia Fractal S/R ({res_sr[-1]['precio']}) | Precio: {round(close_5m, 2)}"
+            radar_msg = f"BTC en Resistencia S/R ({res_sr[-1]['precio']}) | Precio: {round(close_5m, 2)}"
         elif cerca_sup_sr:
-            radar_msg = f"BTC tocando Soporte Fractal S/R ({sup_sr[-1]['precio']}) | Precio: {round(close_5m, 2)}"
+            radar_msg = f"BTC en Soporte S/R ({sup_sr[-1]['precio']}) | Precio: {round(close_5m, 2)}"
 
-    datos_caja = {
-        "techo_caja": techo_caja,
-        "piso_caja": piso_caja,
-        "amplitud_caja": amplitud_caja,
-        "t_inicio_caja": t_inicio_caja,
-        "imbalance": imbalance,
-        "mercado_muerto": mercado_muerto,
-        "sobreextendido": sobreextendido_up or sobreextendido_down,
-        "radar_msg": radar_msg,
-        "res_sr": res_sr,
-        "sup_sr": sup_sr
+    datos_meta = {
+        "techo_caja": techo_caja, "piso_caja": piso_caja, "amplitud_caja": amplitud_caja,
+        "t_inicio_caja": t_inicio_caja, "imbalance": imbalance, "mercado_muerto": mercado_muerto,
+        "sobreextendido": sobreextendido_up or sobreextendido_down, "radar_msg": radar_msg,
+        "res_sr": res_sr, "sup_sr": sup_sr, "regimen": regimen
     }
-    return senal_up, modo_up, calidad_up, senal_down, modo_down, calidad_down, datos_caja
+    return senal_up, modo_up, cal_up, score_up, senal_down, modo_down, cal_down, score_down, datos_meta
 def obtener_datos_binance(tf="5m"):
     r1 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "1m", "limit": 30}, timeout=5).json()
     r5 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 70}, timeout=5).json()
@@ -388,7 +460,7 @@ def obtener_datos_binance(tf="5m"):
     vol_compra = float(v_actual[9])
     delta_actual = round(vol_compra - (vol_total - vol_compra), 2)
 
-    gestionar_cambio_vela(open_time_ms, open_5m, low_5m, r5)
+    gestionar_cambio_vela(open_time_ms, r5)
 
     ahora_seg = int(time.time())
     transcurrido_seg = max(0, ahora_seg - (open_time_ms // 1000))
@@ -399,22 +471,25 @@ def obtener_datos_binance(tf="5m"):
     ema9_actual = round(calcular_ema(cierres_5m, 9)[-1], 2)
     ema21_actual = round(calcular_ema(cierres_5m, 21)[-1], 2)
     ema50_actual = round(calcular_ema(cierres_5m, 50)[-1], 2)
+    rsi7_actual = calcular_rsi(cierres_5m, 7)
+    adx_actual = calcular_adx(r5, 14)
 
     cierres_15m = [float(x[4]) for x in r15]
     ema21_15m = round(calcular_ema(cierres_15m, 21)[-1], 2)
 
-    senal_up, modo_up, cal_up, senal_down, modo_down, cal_down, caja = evaluar_sistema_hibrido(
-        r5, depth, delta_actual, ema9_actual, ema21_actual, ema50_actual, ema21_15m
+    s_up, m_up, c_up, sc_up, s_dn, m_dn, c_dn, sc_dn, meta = evaluar_motor_sistematico(
+        r5, depth, delta_actual, ema9_actual, ema21_actual, ema50_actual, ema21_15m, adx_actual, rsi7_actual
     )
 
-    ESTADO["confirmacion"] = caja["techo_caja"]
-    ESTADO["invalidacion"] = caja["piso_caja"]
+    ESTADO["confirmacion"] = meta["techo_caja"]
+    ESTADO["invalidacion"] = meta["piso_caja"]
+    ESTADO["regimen"] = meta["regimen"]
 
     en_ventana_optima = 65 <= restante_seg <= 280
     en_pausa = ESTADO["pausa_manual"] or (ahora_seg < ESTADO["pausa_hasta"])
 
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
-    preaviso = f"Caja 18v: {caja['piso_caja']} - {caja['techo_caja']} | Brújula 15M: {dir_15m} ({ema21_15m})"
+    preaviso = f"Régimen: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m}"
     if en_pausa:
         if ESTADO["pausa_manual"]:
             ESTADO["senal"] = "⏸️ BOT PAUSADO DESDE TELEGRAM (/activar)"
@@ -425,81 +500,85 @@ def obtener_datos_binance(tf="5m"):
             ESTADO["senal"] = f"⏸️ ESCUDO ANTI-RACHA ACTIVO ({min_rest} MIN)"
             ESTADO["detalle"] = "Pausa automática tras 2 Loss seguidos."
             preaviso = f"🛡️ Reactivación automática en {min_rest} minutos."
-    elif caja["mercado_muerto"]:
+    elif meta["mercado_muerto"]:
         ESTADO["senal"] = "😴 MERCADO SIN VOLUMEN (CAJA ESTRECHA)"
-        ESTADO["detalle"] = f"Amplitud actual {caja['amplitud_caja']} USD (< 55 USD). Esperando volatilidad."
-        preaviso = "⚠️ Rango demasiado plano. Protegiendo contra trampas laterales."
+        ESTADO["detalle"] = f"Amplitud {meta['amplitud_caja']} USD (< 55 USD) | ADX: {adx_actual}"
+        preaviso = "⚠️ Rango muerto. Motores en espera."
     elif ESTADO["tipo"] == "neutro":
-        if caja["radar_msg"] and restante_seg >= 145 and not ESTADO["radar_enviado"] and not (senal_up or senal_down):
+        radar_cooldown_ok = (ahora_seg - ESTADO["ultimo_radar_ts"]) >= 1500
+        if ESTADO["radar_activo"] and radar_cooldown_ok and meta["radar_msg"] and restante_seg >= 150 and not ESTADO["radar_enviado"] and not (s_up or s_dn):
             with LOCK_TG:
                 if not ESTADO["radar_enviado"] and ESTADO["tipo"] == "neutro":
                     ESTADO["radar_enviado"] = True
+                    ESTADO["ultimo_radar_ts"] = ahora_seg
                     msg_radar = (
-                        f"📡👀 RADAR DE ZONA • PREPÁRATE 👀📡\n"
+                        f"📡👀 RADAR DE ZONA (Cada 25m) 👀📡\n"
                         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                        f"📍 {caja['radar_msg']}\n"
-                        f"⚡ Vigila ruptura o rechazo en TradingView"
+                        f"📍 {meta['radar_msg']}\n"
+                        f"🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}"
                     )
                     registrar_aviso(
                         "Radar de Zona",
                         "neutro",
                         "📡 RADAR DE ZONA • PREPÁRATE",
-                        caja["radar_msg"],
+                        meta["radar_msg"],
                         msg_tg=msg_radar,
                         clave_unica=f"radar_{open_time_ms}"
                     )
 
-        if en_ventana_optima and caja["sobreextendido"]:
+        if en_ventana_optima and meta["sobreextendido"]:
             ESTADO["senal"] = "🚫 VELA SOBREEXTENDIDA (NO PERSEGUIR)"
-            ESTADO["detalle"] = f"Precio alejado >80 USD de EMA 9 ({ema9_actual}). Escudo anti-mecha activo."
+            ESTADO["detalle"] = f"Alejado >85 USD de EMA 9 ({ema9_actual}). Escudo anti-mecha."
             preaviso = "🛡️ Mechazo detectado. Bloqueando entrada tardía."
-        elif en_ventana_optima and (senal_up or senal_down):
+        elif en_ventana_optima and (s_up or s_dn):
             with LOCK_TG:
                 if ESTADO["tipo"] == "neutro" and not ESTADO["telegram_enviado"]:
-                    es_up = bool(senal_up)
-                    modo = modo_up if es_up else modo_down
-                    calidad = cal_up if es_up else cal_down
+                    es_up = bool(s_up)
+                    modo = m_up if es_up else m_dn
+                    calidad = c_up if es_up else c_dn
+                    score = sc_up if es_up else sc_dn
                     dir_txt = "UP" if es_up else "DOWN"
                     ESTADO["tipo"] = "up" if es_up else "down"
                     ESTADO["calidad"] = calidad
+                    ESTADO["score"] = score
                     ESTADO["modo"] = modo
                     ESTADO["entrada"] = round(close_5m, 2)
-                    ESTADO["senal"] = f"{'💎' if calidad == 'CONFIABLE' else '⚠️'} ENTRADA {dir_txt} • {calidad}"
-                    ESTADO["detalle"] = f"{modo} | Delta {delta_actual} | 15M {dir_15m}"
+                    ESTADO["senal"] = f"{'💎' if calidad == 'CONFIABLE' else '⚠️'} {dir_txt} • {calidad} ({score}/100)"
+                    ESTADO["detalle"] = f"{modo} | Delta {delta_actual} | ADX {adx_actual}"
                     ESTADO["telegram_enviado"] = True
                     ESTADO["marcadores"].append({
                         "time": open_time_ms // 1000,
                         "position": "belowBar" if es_up else "aboveBar",
                         "color": "#3fb950" if es_up else "#ff7b72",
                         "shape": "arrowUp" if es_up else "arrowDown",
-                        "text": f"{dir_txt} ({'OK' if calidad == 'CONFIABLE' else 'AR'})"
+                        "text": f"{dir_txt} {score}%"
                     })
                     ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
 
-                    info_libro = f"Bids: {caja['imbalance']}%" if es_up else f"Asks: {round(100 - caja['imbalance'], 1)}%"
+                    info_libro = f"Bids: {meta['imbalance']}%" if es_up else f"Asks: {round(100 - meta['imbalance'], 1)}%"
                     if calidad == "CONFIABLE":
                         encabezado = f"🟢🟢 SEÑAL CONFIABLE • ENTRADA {dir_txt} 🟢🟢" if es_up else f"🔴🔴 SEÑAL CONFIABLE • ENTRADA {dir_txt} 🔴🔴"
-                        etiqueta_cal = f"💎 Calidad: ALTA CONFIANZA (5M + S/R + Brújula 15M {dir_15m})"
+                        etiqueta_cal = f"💎 Puntaje Sistemático: {score}/100 (ALTA CONFIANZA)"
                     else:
                         encabezado = f"🟠⚠️ OPERACIÓN DE ALTO RIESGO • ENTRADA {dir_txt} ⚠️🟠"
-                        etiqueta_cal = f"🔥 Calidad: ALTO RIESGO (Contra 15M {dir_15m} o Libro moderado)"
+                        etiqueta_cal = f"🔥 Puntaje Sistemático: {score}/100 (RIESGO MODERADO)"
 
                     msg_entrada = (
                         f"{encabezado}\n"
                         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
                         f"{etiqueta_cal}\n"
-                        f"🧩 Patrón: {modo}\n"
+                        f"🧭 Régimen: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual})\n"
+                        f"🧩 Motor: {modo}\n"
                         f"🎯 Entrada: {ESTADO['entrada']}\n"
-                        f"✅ Confirmación Patrón: {caja['techo_caja']}\n"
-                        f"🛑 Invalidación Patrón: {caja['piso_caja']}\n"
-                        f"📊 Flujo: Delta {delta_actual} BTC | {info_libro}"
+                        f"✅ Conf. Caja: {meta['techo_caja']} | 🛑 Inval: {meta['piso_caja']}\n"
+                        f"📊 Flujo: Delta {delta_actual} BTC | {info_libro} | 15M: {dir_15m}"
                     )
 
                     registrar_aviso(
-                        f"Señal {calidad} • {modo}",
+                        f"Señal {calidad} ({score}/100)",
                         "up" if es_up else "down",
-                        f"{'💎 SEÑAL CONFIABLE' if calidad == 'CONFIABLE' else '⚠️ ALTO RIESGO'} • {dir_txt} @ {ESTADO['entrada']}",
-                        f"{modo} | Conf: {caja['techo_caja']} | Inval: {caja['piso_caja']}",
+                        f"{'💎 CONFIABLE' if calidad == 'CONFIABLE' else '⚠️ ALTO RIESGO'} • {dir_txt} @ {ESTADO['entrada']} ({score}/100)",
+                        f"{modo} | ADX {adx_actual} | RSI7 {rsi7_actual}",
                         msg_tg=msg_entrada,
                         clave_unica=f"entrada_{open_time_ms}"
                     )
@@ -509,22 +588,19 @@ def obtener_datos_binance(tf="5m"):
                 ESTADO["detalle"] = "Midiendo primeros 20s de la vela..."
             elif en_ventana_optima:
                 ESTADO["senal"] = "VENTANA ACTIVA (04:40 - 01:05)"
-                ESTADO["detalle"] = f"Conf. Patrón: {caja['techo_caja']} | Inval. Patrón: {caja['piso_caja']}"
-                if caja["radar_msg"]:
-                    preaviso = f"📡 RADAR: {caja['radar_msg']}"
+                ESTADO["detalle"] = f"Conf: {meta['techo_caja']} | Inval: {meta['piso_caja']} | ADX: {adx_actual}"
             else:
                 ESTADO["senal"] = "VENTANA CERRADA • ESPERANDO NUEVA VELA"
                 ESTADO["detalle"] = "Último 01:05 protegido contra entradas tardías."
     else:
-        preaviso = f"🔒 SEÑAL FIJADA ({ESTADO['calidad']} • {ESTADO['modo']}). Antiduplicado activo."
+        preaviso = f"🔒 SEÑAL FIJADA ({ESTADO['calidad']} {ESTADO['score']}/100 • {ESTADO['modo']})."
         if ESTADO["tipo"] == "up" and not ESTADO["retroceso_avisado"] and close_5m < ema9_actual and delta_actual < -1.5:
             ESTADO["retroceso_avisado"] = True
             msg_ret = (
                 f"🔄⚡ RETROCESO VIGILADO A LA BAJA ⚡🔄\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"📉 Pullback detectado bajo EMA 9 ({ema9_actual})\n"
-                f"💵 Precio: {round(close_5m, 2)} | Delta: {delta_actual} BTC\n"
-                f"🛡️ Vigila si absorbe y retoma el impulso alcista"
+                f"📉 Pullback bajo EMA 9 ({ema9_actual})\n"
+                f"💵 Precio: {round(close_5m, 2)} | Delta: {delta_actual} BTC"
             )
             registrar_aviso(
                 "Retroceso Vigilado",
@@ -539,9 +615,8 @@ def obtener_datos_binance(tf="5m"):
             msg_ret = (
                 f"🔄⚡ RETROCESO VIGILADO AL ALZA ⚡🔄\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"📈 Pullback detectado sobre EMA 9 ({ema9_actual})\n"
-                f"💵 Precio: {round(close_5m, 2)} | Delta: +{delta_actual} BTC\n"
-                f"🛡️ Vigila si rechaza y retoma la caída"
+                f"📈 Pullback sobre EMA 9 ({ema9_actual})\n"
+                f"💵 Precio: {round(close_5m, 2)} | Delta: +{delta_actual} BTC"
             )
             registrar_aviso(
                 "Retroceso Vigilado",
@@ -571,10 +646,10 @@ def obtener_datos_binance(tf="5m"):
 
     return {
         "precio": round(close_5m, 2), "open_5m": round(open_5m, 2), "reloj": reloj_str,
-        "en_ventana": en_ventana_optima, "delta": delta_actual, "imbalance": caja["imbalance"],
+        "en_ventana": en_ventana_optima, "delta": delta_actual, "imbalance": meta["imbalance"],
         "ema9": ema9_actual, "ema21": ema21_actual, "ema50": ema50_actual,
-        "techo_caja": caja["techo_caja"], "piso_caja": caja["piso_caja"], "t_inicio_caja": caja["t_inicio_caja"],
-        "res_sr": caja["res_sr"], "sup_sr": caja["sup_sr"],
+        "techo_caja": meta["techo_caja"], "piso_caja": meta["piso_caja"], "t_inicio_caja": meta["t_inicio_caja"],
+        "res_sr": meta["res_sr"], "sup_sr": meta["sup_sr"],
         "senal": ESTADO["senal"], "tipo": ESTADO["tipo"], "calidad": ESTADO["calidad"],
         "confirmacion": ESTADO["confirmacion"], "invalidacion": ESTADO["invalidacion"], "entrada": ESTADO["entrada"],
         "detalle": ESTADO["detalle"], "preaviso": preaviso, "avisos": ESTADO["avisos"],
@@ -638,8 +713,8 @@ HTML_PANEL_BODY = """
     <div id="detalleTxt" style="font-size:12px; font-weight:400; margin-top:5px; color:#c9d1d9;">--</div>
   </div>
   <div class="preaviso-card">
-    <div class="lbl" style="color:#e3b341; font-weight:700;">ESTRUCTURA CAJA + FRACTALES S/R + BRÚJULA 15M</div>
-    <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando estructura en vivo...</div>
+    <div class="lbl" style="color:#e3b341; font-weight:700;">3 MOTORES INDEPENDIENTES (RUPTURA • PULLBACK • RANGO)</div>
+    <div id="preavisoTxt" style="margin-top:3px; color:#d1d4dc;">Analizando régimen de mercado en vivo...</div>
   </div>
   <div class="card">
     <div class="toolbar">
@@ -738,6 +813,7 @@ function dibujarLineas(d) {
     }
   }
 }"""
+
 HTML_PANEL_JS_2 = """
 async function actualizar() {
   try {
@@ -908,11 +984,17 @@ def escuchar_comandos_telegram():
                         continue
                     if texto == "/pausa":
                         ESTADO["pausa_manual"] = True
-                        enviar_tg_directo("⏸️ BOT PAUSADO MANUALMENTE.\nEnvía /activar cuando quieras volver a recibir entradas.")
+                        enviar_tg_directo("⏸️ BOT PAUSADO MANUALMENTE.\nEnvía /activar cuando quieras volver.")
                     elif texto == "/activar":
                         ESTADO["pausa_manual"] = False
                         ESTADO["pausa_hasta"] = 0
-                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\nEscaneando Caja + Fractales S/R + Brújula 15M.")
+                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\n3 Motores Independientes activos.")
+                    elif texto == "/radar off":
+                        ESTADO["radar_activo"] = False
+                        enviar_tg_directo("🔕 RADAR DE ZONA SILENCIADO.\nSolo recibirás entradas y cierres.")
+                    elif texto == "/radar on":
+                        ESTADO["radar_activo"] = True
+                        enviar_tg_directo("📡 RADAR DE ZONA ACTIVADO (con cooldown de 25 min).")
                     elif texto == "/estado":
                         verificar_reset_diario()
                         total = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
@@ -921,9 +1003,9 @@ def escuchar_comandos_telegram():
                         enviar_tg_directo(
                             f"📊 ESTADO • ARRAIZ MOISÉS PRO\n"
                             f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                            f"⚙️ Motor: {estado_txt}\n"
-                            f"✅ Conf. Patrón: {ESTADO['confirmacion']}\n"
-                            f"🛑 Inval. Patrón: {ESTADO['invalidacion']}\n"
+                            f"⚙️ Motor: {estado_txt} (Uptime: {formato_uptime()})\n"
+                            f"🧭 Régimen: {ESTADO['regimen']}\n"
+                            f"✅ Conf. Caja: {ESTADO['confirmacion']} | 🛑 Inval: {ESTADO['invalidacion']}\n"
                             f"🏆 Racha hoy: {ESTADO['wins_hoy']}W - {ESTADO['loss_hoy']}L ({ef}%)"
                         )
         except Exception:
@@ -943,7 +1025,7 @@ threading.Thread(target=escuchar_comandos_telegram, daemon=True).start()
 
 @app.route("/ping")
 def ping():
-    return "OK", 200
+    return f"OK • Uptime: {formato_uptime()}", 200
 
 @app.route("/")
 @requires_auth
@@ -965,13 +1047,14 @@ def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
     msg_prueba = (
-        f"🟢🟢 CONEXIÓN TELEGRAM ACTIVA ✅ 🟢🟢\n"
+        f"🟢🟢 MOTOR SISTEMÁTICO ACTIVO ✅ 🟢🟢\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💎 Sistema: Caja + S/R + Escudo Anti-Mecha + 15M\n"
-        f"🛡️ Antiduplicado + Racha persistente activos\n"
-        f"📲 Comandos disponibles: /estado | /pausa | /activar"
+        f"🧭 3 Motores Independientes: Ruptura + Pullback + Rango\n"
+        f"🎯 Puntaje objetivo: 0 a 100 pts (Confiable >= 80)\n"
+        f"⏱️ Uptime actual: {formato_uptime()}\n"
+        f"📲 Comandos: /estado | /pausa | /activar | /radar off | /radar on"
     )
-    registrar_aviso("Prueba del sistema", "up", "CONEXIÓN TELEGRAM ACTIVA ✅", "Motor Blindado listo.", msg_tg=msg_prueba)
+    registrar_aviso("Prueba del sistema", "up", "MOTOR SISTEMÁTICO ACTIVO ✅", "Multi-Régimen listo.", msg_tg=msg_prueba)
     return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
