@@ -1,40 +1,141 @@
 import os
+import json
 import time
 import threading
+from functools import wraps
 from datetime import datetime, timezone, timedelta
 import requests
-from flask import Flask, jsonify, request, render_template_string
+from flask import Flask, jsonify, request, render_template_string, Response
 
-app = Flask(__name__)
 LOCK_TG = threading.Lock()
+LOCK_FILE = "/tmp/arraiz_tg_locks.json"
+RACHA_FILE = "/tmp/arraiz_racha_diaria.json"
+INICIO_SERVIDOR = time.time()
+app = Flask(__name__)
 
 SYMBOL = "BTCUSDT"
 BINANCE_HOST = "data-api.binance." + "vision"
 TG_HOST = "api.telegram." + "org"
-CDN_JS = "https://" + "https://unpkg.com" + "lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+WEB_USER = os.environ.get("WEB_USER", "moises").strip()
+WEB_PASS = os.environ.get("WEB_PASS", "arraiz2026").strip()
 TZ_VE = timezone(timedelta(hours=-4))
+def fecha_ve():
+    return datetime.now(TZ_VE).strftime("%Y-%m-%d")
 
+def cargar_racha_disco():
+    hoy = fecha_ve()
+    try:
+        if os.path.exists(RACHA_FILE):
+            with open(RACHA_FILE, "r") as f:
+                data = json.load(f)
+            if data.get("fecha") == hoy:
+                return int(data.get("wins", 0)), int(data.get("loss", 0))
+    except Exception:
+        pass
+    return 0, 0
+
+def guardar_racha_disco(wins, loss):
+    try:
+        with open(RACHA_FILE, "w") as f:
+            json.dump({"fecha": fecha_ve(), "wins": wins, "loss": loss}, f)
+    except Exception:
+        pass
+
+W_INIT, L_INIT = cargar_racha_disco()
 ESTADO = {
+    "fecha_racha": fecha_ve(),
     "vela_id": None,
+    "vela15_id": None,
     "tipo": "neutro",
-    "senal": "ESPERANDO SEÑAL MULTI-SISTEMA",
-    "detalle": "4 sistemas libres activos (Impulso, Rebote, Retesteo, EMA 9)...",
+    "tipo_15m": "neutro",
+    "calidad": "",
+    "score": 0,
+    "regimen": "ANALIZANDO",
+    "senal": "VIGILANDO 5 MOTORES (5M + 15M)",
+    "detalle": "Ruptura + Pullback + Rango + Cruce EMA + Giro RSI7 libres",
     "confirmacion": None,
     "invalidacion": None,
+    "entrada": None,
+    "entrada_15m": None,
     "modo": "",
+    "modo_15m": "",
+    "score_15m": 0,
+    "calidad_15m": "",
     "telegram_enviado": False,
-    "preparate_avisado": False,
-    "retroceso_avisado": False,
-    "tg_activo": True,
-    "avisos": [],
-    "marcadores": []
+    "telegram_15m_enviado": False,
+    "radar_enviado": False,
+    "ultimo_radar_ts": 0,
+    "radar_activo": True,
+    "pausa_manual": False,
+    "wins_hoy": W_INIT,
+    "loss_hoy": L_INIT,
+    "avisos": list(),
+    "marcadores": list(),
+    "marcadores_15m": list()
 }
+def check_auth(username, password):
+    return username == WEB_USER and password == WEB_PASS
+
+def requires_auth(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        auth = request.authorization
+        if not auth or not check_auth(auth.username, auth.password):
+            return Response(
+                "Acceso privado • ARRAIZ MOISÉS PRO", 401,
+                {"WWW-Authenticate": 'Basic realm="Login Requerido"'}
+            )
+        return f(*args, **kwargs)
+    return decorated
+
 def hora_ve():
     return datetime.now(TZ_VE).strftime("%I:%M:%S %p")
 
-def registrar_aviso(categoria, direccion, titulo, subtitulo, enviar_tg=False):
+def formato_uptime():
+    seg = int(time.time() - INICIO_SERVIDOR)
+    return f"{seg // 3600}h {(seg % 3600) // 60}m"
+
+def verificar_reset_diario():
+    hoy = fecha_ve()
+    if ESTADO["fecha_racha"] != hoy:
+        ESTADO["fecha_racha"] = hoy
+        ESTADO["wins_hoy"] = 0
+        ESTADO["loss_hoy"] = 0
+        guardar_racha_disco(0, 0)
+
+def ya_enviado_disco(clave_unica):
+    try:
+        data = {}
+        if os.path.exists(LOCK_FILE):
+            with open(LOCK_FILE, "r") as f:
+                data = json.load(f)
+        if clave_unica in data:
+            return True
+        data[clave_unica] = int(time.time())
+        if len(data) > 160:
+            claves = sorted(data.keys(), key=lambda k: data[k])[-100:]
+            data = {k: data[k] for k in claves}
+        with open(LOCK_FILE, "w") as f:
+            json.dump(data, f)
+        return False
+    except Exception:
+        return False
+
+def enviar_tg_directo(texto_completo):
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    try:
+        requests.post(
+            f"https://{TG_HOST}/bot{TELEGRAM_TOKEN}/sendMessage",
+            json={"chat_id": TELEGRAM_CHAT_ID, "text": texto_completo},
+            timeout=5
+        )
+    except Exception:
+        pass
+
+def registrar_aviso(categoria, direccion, titulo, subtitulo, msg_tg="", clave_unica=None):
     item = {
         "hora": hora_ve(),
         "categoria": categoria,
@@ -43,363 +144,593 @@ def registrar_aviso(categoria, direccion, titulo, subtitulo, enviar_tg=False):
         "subtitulo": subtitulo
     }
     ESTADO["avisos"].insert(0, item)
-    ESTADO["avisos"] = ESTADO["avisos"][:35]
-
-    if enviar_tg and ESTADO["tg_activo"] and TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
-        if direccion == "up":
-            icono = "🟢"
-        elif direccion == "down":
-            icono = "🔴"
-        elif direccion == "prep":
-            icono = "⏳"
-        else:
-            icono = "⚠️"
-        msg = f"{icono} ARRAIZ • MOISÉS PRO\n{titulo}\n📌 {subtitulo}\n🕒 Hora: {item['hora']}"
-        try:
-            requests.post(
-                f"https://{TG_HOST}/bot{TELEGRAM_TOKEN}/sendMessage",
-                json={"chat_id": TELEGRAM_CHAT_ID, "text": msg},
-                timeout=4
-            )
-        except Exception:
-            pass
-
+    ESTADO["avisos"] = ESTADO["avisos"][:30]
+    if msg_tg and TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
+        if clave_unica and ya_enviado_disco(clave_unica):
+            return
+        enviar_tg_directo(f"{msg_tg}\n🕒 {item['hora']}")
 def calcular_ema(valores, periodo=9):
     if not valores:
-        return []
+        return list()
     k = 2 / (periodo + 1)
     emas = [valores[0]]
     for precio in valores[1:]:
         emas.append(precio * k + emas[-1] * (1 - k))
     return emas
-def obtener_datos_binance(tf="5m"):
-    r1 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "1m", "limit": 25}, timeout=5).json()
-    r5 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 60}, timeout=5).json()
-    r15 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "15m", "limit": 40}, timeout=5).json()
-    depth = requests.get(f"https://{BINANCE_HOST}/api/v3/depth", params={"symbol": SYMBOL, "limit": 20}, timeout=5).json()
 
-    v_actual = r5[-1]
-    open_time_ms = int(v_actual[0])
-    open_5m = float(v_actual[1])
-    high_5m = float(v_actual[2])
-    low_5m = float(v_actual[3])
-    close_5m = float(v_actual[4])
-    vol_total = float(v_actual[5])
-    vol_compra = float(v_actual[9])
-    vol_venta = vol_total - vol_compra
-    delta_actual = round(vol_compra - vol_venta, 2)
+def calcular_rsi(cierres, periodo=7):
+    if len(cierres) <= periodo:
+        return 50.0
+    ganancias, perdidas = list(), list()
+    for i in range(1, len(cierres)):
+        dif = cierres[i] - cierres[i - 1]
+        ganancias.append(max(0.0, dif))
+        perdidas.append(max(0.0, -dif))
+    avg_g = sum(ganancias[:periodo]) / periodo
+    avg_p = sum(perdidas[:periodo]) / periodo
+    for i in range(periodo, len(ganancias)):
+        avg_g = (avg_g * (periodo - 1) + ganancias[i]) / periodo
+        avg_p = (avg_p * (periodo - 1) + perdidas[i]) / periodo
+    if avg_p == 0:
+        return 100.0
+    return round(100.0 - (100.0 / (1.0 + (avg_g / avg_p))), 1)
 
-    if ESTADO["vela_id"] != open_time_ms:
-        if ESTADO["vela_id"] is not None and ESTADO["tipo"] in ("up", "down") and ESTADO["confirmacion"] is not None:
-            cierre_vela_operada = float(r5[-2][4])
-            gano = (cierre_vela_operada > ESTADO["confirmacion"]) if ESTADO["tipo"] == "up" else (cierre_vela_operada < ESTADO["confirmacion"])
-            dif_pts = round(abs(cierre_vela_operada - ESTADO["confirmacion"]), 2)
-            res_txt = f"✅ PROFIT (+{dif_pts} USD)" if gano else f"❌ LOSS (-{dif_pts} USD)"
-            if ESTADO["marcadores"]:
-                ESTADO["marcadores"][-1]["text"] += " ✅" if gano else " ❌"
-            registrar_aviso(
-                "Cierre 5m",
-                "up" if gano else "down",
-                f"RESULTADO: {res_txt}",
-                f"Entrada: {ESTADO['confirmacion']} -> Cierre: {cierre_vela_operada} ({ESTADO['modo']})",
-                enviar_tg=True
-            )
+def calcular_adx(r_klines, periodo=14):
+    if len(r_klines) < periodo * 2:
+        return 20.0
+    tr_list, plus_dm, minus_dm = list(), list(), list()
+    for i in range(1, len(r_klines)):
+        h, l = float(r_klines[i][2]), float(r_klines[i][3])
+        prev_h, prev_l, prev_c = float(r_klines[i - 1][2]), float(r_klines[i - 1][3]), float(r_klines[i - 1][4])
+        tr_list.append(max(h - l, abs(h - prev_c), abs(l - prev_c)))
+        up_move, down_move = h - prev_h, prev_l - l
+        plus_dm.append(up_move if (up_move > down_move and up_move > 0) else 0.0)
+        minus_dm.append(down_move if (down_move > up_move and down_move > 0) else 0.0)
+    atr, p_smooth, m_smooth = sum(tr_list[:periodo]), sum(plus_dm[:periodo]), sum(minus_dm[:periodo])
+    dx_list = list()
+    for i in range(periodo, len(tr_list)):
+        atr = atr - (atr / periodo) + tr_list[i]
+        p_smooth = p_smooth - (p_smooth / periodo) + plus_dm[i]
+        m_smooth = m_smooth - (m_smooth / periodo) + minus_dm[i]
+        if atr > 0:
+            p_di, m_di = 100.0 * (p_smooth / atr), 100.0 * (m_smooth / atr)
+            suma = p_di + m_di
+            dx_list.append(100.0 * abs(p_di - m_di) / suma if suma > 0 else 0.0)
+    return round(sum(dx_list[-periodo:]) / min(len(dx_list), periodo), 1) if dx_list else 20.0
+def cerrar_operacion_tf(etiqueta_tf, tipo_dir, precio_entrada, cierre_vela, modo, calidad, score, vela_id_cerrada, lista_marcadores):
+    gano = (cierre_vela > precio_entrada) if tipo_dir == "up" else (cierre_vela < precio_entrada)
+    dif_pts = round(abs(cierre_vela - precio_entrada), 2)
+    if lista_marcadores:
+        lista_marcadores[-1]["text"] += " ✅" if gano else " ❌"
+    if gano:
+        ESTADO["wins_hoy"] += 1
+        encabezado_res = f"✅🟢💰 PROFIT CONFIRMADO ({etiqueta_tf}: +{dif_pts} USD) 💰🟢✅"
+        res_corto = f"PROFIT (+{dif_pts} USD)"
+    else:
+        ESTADO["loss_hoy"] += 1
+        encabezado_res = f"❌🔴🛑 LOSS CONFIRMADO ({etiqueta_tf}: -{dif_pts} USD) 🛑🔴❌"
+        res_corto = f"LOSS (-{dif_pts} USD)"
+    guardar_racha_disco(ESTADO["wins_hoy"], ESTADO["loss_hoy"])
+    total_ops = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
+    efectividad = round((ESTADO["wins_hoy"] / total_ops) * 100, 1) if total_ops > 0 else 0.0
+    racha_str = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({efectividad}%)"
+    msg_cierre = (
+        f"{encabezado_res}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📌 Entrada: {precio_entrada} ➡️ Cierre: {cierre_vela}\n"
+        f"🧩 Motores: {modo} ({calidad} • {score}/100)\n"
+        f"📊 Racha hoy: {racha_str}"
+    )
+    registrar_aviso(
+        f"Cierre {etiqueta_tf}", "up" if gano else "down",
+        f"{'✅🟢💰' if gano else '❌🔴🛑'} {etiqueta_tf}: {res_corto}",
+        f"Entrada: {precio_entrada} -> Cierre: {cierre_vela} | Racha: {racha_str}",
+        msg_tg=msg_cierre, clave_unica=f"cierre_{etiqueta_tf}_{vela_id_cerrada}"
+    )
 
-        ESTADO["vela_id"] = open_time_ms
-        ESTADO["tipo"] = "neutro"
-        ESTADO["senal"] = "ANALIZANDO VELA NUEVA"
-        ESTADO["detalle"] = "Evaluando 4 sistemas técnicos en paralelo..."
-        ESTADO["confirmacion"] = round(open_5m, 2)
-        ESTADO["invalidacion"] = round(low_5m, 2)
-        ESTADO["modo"] = ""
-        ESTADO["telegram_enviado"] = False
-        ESTADO["preparate_avisado"] = False
-        ESTADO["retroceso_avisado"] = False
-    ahora_ms = int(time.time() * 1000)
-    transcurrido_seg = max(0, (ahora_ms - open_time_ms) // 1000)
-    restante_seg = max(0, 300 - transcurrido_seg)
-    reloj_str = f"{restante_seg // 60:02d}:{restante_seg % 60:02d}"
+def gestionar_cambio_vela(open_time_ms, r5, open_15_ms, r15):
+    verificar_reset_diario()
+    with LOCK_TG:
+        if ESTADO["vela_id"] != open_time_ms:
+            if ESTADO["vela_id"] is not None and ESTADO["tipo"] in ("up", "down") and ESTADO["entrada"] is not None:
+                cerrar_operacion_tf(
+                    "5M", ESTADO["tipo"], ESTADO["entrada"], float(r5[-2][4]),
+                    ESTADO["modo"], ESTADO["calidad"], ESTADO["score"], ESTADO["vela_id"], ESTADO["marcadores"]
+                )
+            ESTADO["vela_id"] = open_time_ms
+            ESTADO["tipo"] = "neutro"
+            ESTADO["calidad"] = ""
+            ESTADO["score"] = 0
+            ESTADO["entrada"] = None
+            ESTADO["modo"] = ""
+            ESTADO["telegram_enviado"] = False
+            ESTADO["radar_enviado"] = False
+        if ESTADO["vela15_id"] != open_15_ms:
+            if ESTADO["vela15_id"] is not None and ESTADO["tipo_15m"] in ("up", "down") and ESTADO["entrada_15m"] is not None:
+                cerrar_operacion_tf(
+                    "15M", ESTADO["tipo_15m"], ESTADO["entrada_15m"], float(r15[-2][4]),
+                    ESTADO["modo_15m"], ESTADO["calidad_15m"], ESTADO["score_15m"], ESTADO["vela15_id"], ESTADO["marcadores_15m"]
+                )
+            ESTADO["vela15_id"] = open_15_ms
+            ESTADO["tipo_15m"] = "neutro"
+            ESTADO["calidad_15m"] = ""
+            ESTADO["score_15m"] = 0
+            ESTADO["entrada_15m"] = None
+            ESTADO["modo_15m"] = ""
+            ESTADO["telegram_15m_enviado"] = False
+def detectar_sr_fractales(r_klines):
+    velas = r_klines[:-1]
+    n = len(velas)
+    resistencias, soportes = list(), list()
+    for i in range(2, n - 2):
+        h, l = float(velas[i][2]), float(velas[i][3])
+        t_sec = int(velas[i][0]) // 1000
+        if h >= float(velas[i-1][2]) and h >= float(velas[i-2][2]) and h >= float(velas[i+1][2]) and h >= float(velas[i+2][2]):
+            if not any(abs(h - r["precio"]) < 25.0 for r in resistencias):
+                resistencias.append({"precio": round(h, 2), "time": t_sec})
+        if l <= float(velas[i-1][3]) and l <= float(velas[i-2][3]) and l <= float(velas[i+1][3]) and l <= float(velas[i+2][3]):
+            if not any(abs(l - s["precio"]) < 25.0 for s in soportes):
+                soportes.append({"precio": round(l, 2), "time": t_sec})
+    return resistencias[-4:], soportes[-4:]
 
-    res_15m = round(max(float(x[2]) for x in r15[-4:-1]), 2)
-    sup_15m = round(min(float(x[3]) for x in r15[-4:-1]), 2)
-    res_5m = round(max(float(x[2]) for x in r5[-6:-1]), 2)
-    sup_5m = round(min(float(x[3]) for x in r5[-6:-1]), 2)
-    res_1m = round(max(float(x[2]) for x in r1[-10:-1]), 2)
-    sup_1m = round(min(float(x[3]) for x in r1[-10:-1]), 2)
+def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21_15m, adx, rsi7, rsi7_prev, etiqueta_tf="5M"):
+    v_actual, v_prev = r_klines[-1], r_klines[-2]
+    open_v, high_v, low_v, close_v = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
+    high_prev, low_prev = float(v_prev[2]), float(v_prev[3])
+    ema9, ema21 = round(ema9_s[-1], 2), round(ema21_s[-1], 2)
+    ema9_prev, ema21_prev = ema9_s[-2], ema21_s[-2]
 
-    cierres_5m = [float(x[4]) for x in r5]
-    emas_5m = calcular_ema(cierres_5m, 9)
-    ema9_actual = round(emas_5m[-1], 2)
-    ema9_prev = round(emas_5m[-2], 2)
-    cierre_anterior = float(r5[-2][4])
+    res_sr, sup_sr = detectar_sr_fractales(r_klines)
+    cerca_sup = any(abs(low_v - s["precio"]) <= 45.0 or abs(low_prev - s["precio"]) <= 45.0 for s in sup_sr)
+    cerca_res = any(abs(high_v - r["precio"]) <= 45.0 or abs(high_prev - r["precio"]) <= 45.0 for r in res_sr)
+    rompio_res = any(open_v <= r["precio"] and close_v > r["precio"] + 3.0 for r in res_sr)
+    rompio_sup = any(open_v >= s["precio"] and close_v < s["precio"] - 3.0 for s in sup_sr)
 
-    bids_vol = sum(float(b[1]) for b in depth["bids"])
-    asks_vol = sum(float(a[1]) for a in depth["asks"])
+    ventana_caja = r_klines[-19:-1]
+    techo_caja = round(max(float(x[2]) for x in ventana_caja), 2)
+    piso_caja = round(min(float(x[3]) for x in ventana_caja), 2)
+    amplitud = round(techo_caja - piso_caja, 2)
+    zona_techo = techo_caja - max(32.0, amplitud * 0.22)
+    zona_piso = piso_caja + max(32.0, amplitud * 0.22)
+
+    bids_vol = sum(float(b[1]) for b in depth.get("bids", list()))
+    asks_vol = sum(float(a[1]) for a in depth.get("asks", list()))
     imbalance = round((bids_vol / (bids_vol + asks_vol)) * 100, 1) if (bids_vol + asks_vol) > 0 else 50.0
     asks_pct = round(100.0 - imbalance, 1)
+    regimen = "TENDENCIA" if adx >= 22.0 else "RANGO / LATERAL"
 
-    en_ventana = 25 <= restante_seg <= 290
-    zona_soporte = max(sup_5m, sup_15m, sup_1m)
-    zona_resistencia = min(res_5m, res_15m, res_1m)
+    up_hits, dn_hits = list(), list()
+    if (close_v > techo_caja + 3.0 or rompio_res) and close_v > open_v:
+        up_hits.append("M1 Ruptura")
+    if (close_v < piso_caja - 3.0 or rompio_sup) and close_v < open_v:
+        dn_hits.append("M1 Ruptura")
+    if close_v > ema9 and ema9 >= ema21 and (low_v <= ema9 + 30.0 or low_prev <= ema21 + 22.0) and close_v > open_v:
+        up_hits.append("M2 Pullback")
+    if close_v < ema9 and ema9 <= ema21 and (high_v >= ema9 - 30.0 or high_prev >= ema21 - 22.0) and close_v < open_v:
+        dn_hits.append("M2 Pullback")
+    if (low_v <= zona_piso or cerca_sup) and close_v > open_v and rsi7 <= 68.0:
+        up_hits.append("M3 Rango")
+    if (high_v >= zona_techo or cerca_res) and close_v < open_v and rsi7 >= 32.0:
+        dn_hits.append("M3 Rango")
+    if ema9_prev <= ema21_prev and ema9 > ema21 and close_v > open_v:
+        up_hits.append("M4 Cruce EMA")
+    if ema9_prev >= ema21_prev and ema9 < ema21 and close_v < open_v:
+        dn_hits.append("M4 Cruce EMA")
+    if rsi7_prev <= 34.0 and rsi7 > rsi7_prev and close_v > open_v:
+        up_hits.append("M5 Giro RSI7")
+    if rsi7_prev >= 66.0 and rsi7 < rsi7_prev and close_v < open_v:
+        dn_hits.append("M5 Giro RSI7")
 
-    if ESTADO["tipo"] == "neutro" and not ESTADO["preparate_avisado"] and 45 <= restante_seg <= 295:
-        cuerpo = abs(close_5m - open_5m)
-        if cuerpo >= 6.0 and abs(delta_actual) >= 0.5:
-            posible_dir = "UP" if close_5m > open_5m else "DOWN"
+    score_up = min(100, 45 + len(up_hits) * 15 + (10 if close_v > ema21_15m else 0) + (10 if delta_actual > 0.5 else 0) + (5 if imbalance >= 48.0 else 0))
+    score_dn = min(100, 45 + len(dn_hits) * 15 + (10 if close_v < ema21_15m else 0) + (10 if delta_actual < -0.5 else 0) + (5 if asks_pct >= 48.0 else 0))
+    s_up = len(up_hits) > 0 and (len(up_hits) > len(dn_hits) or (len(up_hits) == len(dn_hits) and delta_actual >= 0))
+    s_dn = len(dn_hits) > 0 and not s_up
+
+    acercamiento_msg = ""
+    if high_v >= zona_techo and close_v <= techo_caja + 10.0:
+        acercamiento_msg = f"Se acerca operación en {etiqueta_tf} cerca de {techo_caja} | Precio: {round(close_v, 2)}"
+    elif low_v <= zona_piso and close_v >= piso_caja - 10.0:
+        acercamiento_msg = f"Se acerca operación en {etiqueta_tf} cerca de {piso_caja} | Precio: {round(close_v, 2)}"
+
+    meta = {
+        "techo_caja": techo_caja, "piso_caja": piso_caja,
+        "t_inicio_caja": int(ventana_caja[0][0]) // 1000,
+        "imbalance": imbalance, "res_sr": res_sr, "sup_sr": sup_sr,
+        "regimen": regimen, "acercamiento_msg": acercamiento_msg
+    }
+    return (
+        s_up, " + ".join(up_hits), "CONFIABLE" if score_up >= 75 else "LIBRE", score_up,
+        s_dn, " + ".join(dn_hits), "CONFIABLE" if score_dn >= 75 else "LIBRE", score_dn, meta
+    )
+def obtener_datos_binance(tf="5m"):
+    r1 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "1m", "limit": 30}, timeout=5).json()
+    r5 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 70}, timeout=5).json()
+    r15 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "15m", "limit": 65}, timeout=5).json()
+    depth = requests.get(f"https://{BINANCE_HOST}/api/v3/depth", params={"symbol": SYMBOL, "limit": 20}, timeout=5).json()
+
+    v_actual, v15_actual = r5[-1], r15[-1]
+    open_time_ms, open_15_ms = int(v_actual[0]), int(v15_actual[0])
+    open_5m, close_5m = float(v_actual[1]), float(v_actual[4])
+    delta_actual = round(float(v_actual[9]) - (float(v_actual[5]) - float(v_actual[9])), 2)
+    delta_15m = round(float(v15_actual[9]) - (float(v15_actual[5]) - float(v15_actual[9])), 2)
+
+    gestionar_cambio_vela(open_time_ms, r5, open_15_ms, r15)
+    ahora_seg = int(time.time())
+    restante_seg = max(0, 300 - max(0, ahora_seg - (open_time_ms // 1000)))
+    restante_15_seg = max(0, 900 - max(0, ahora_seg - (open_15_ms // 1000)))
+    reloj_str = f"{restante_seg // 60:02d}:{restante_seg % 60:02d}"
+
+    cierres_5m = [float(x[4]) for x in r5]
+    ema9_5s, ema21_5s = calcular_ema(cierres_5m, 9), calcular_ema(cierres_5m, 21)
+    ema9_actual, ema21_actual = round(ema9_5s[-1], 2), round(ema21_5s[-1], 2)
+    ema50_actual = round(calcular_ema(cierres_5m, 50)[-1], 2)
+    rsi7_actual, rsi7_prev = calcular_rsi(cierres_5m, 7), calcular_rsi(cierres_5m[:-1], 7)
+    adx_actual = calcular_adx(r5, 14)
+
+    cierres_15m = [float(x[4]) for x in r15]
+    ema9_15s, ema21_15s = calcular_ema(cierres_15m, 9), calcular_ema(cierres_15m, 21)
+    ema21_15m = round(ema21_15s[-1], 2)
+    rsi7_15m, rsi7_15_prev = calcular_rsi(cierres_15m, 7), calcular_rsi(cierres_15m[:-1], 7)
+    adx_15m = calcular_adx(r15, 14)
+
+    s_up, m_up, c_up, sc_up, s_dn, m_dn, c_dn, sc_dn, meta = evaluar_motores_libres(
+        r5, depth, delta_actual, ema9_5s, ema21_5s, ema21_15m, adx_actual, rsi7_actual, rsi7_prev, "5M"
+    )
+    s15_up, m15_up, c15_up, sc15_up, s15_dn, m15_dn, c15_dn, sc15_dn, meta15 = evaluar_motores_libres(
+        r15, depth, delta_15m, ema9_15s, ema21_15s, ema21_15m, adx_15m, rsi7_15m, rsi7_15_prev, "15M"
+    )
+    ESTADO["confirmacion"], ESTADO["invalidacion"], ESTADO["regimen"] = meta["techo_caja"], meta["piso_caja"], meta["regimen"]
+    en_ventana_5m = 20 <= restante_seg <= 295
+    en_ventana_15m = 30 <= restante_15_seg <= 895
+    dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
+    preaviso = f"5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
+    if not ESTADO["pausa_manual"] and ESTADO["tipo_15m"] == "neutro" and en_ventana_15m and (s15_up or s15_dn):
+        with LOCK_TG:
+            if ESTADO["tipo_15m"] == "neutro" and not ESTADO["telegram_15m_enviado"]:
+                es_up15 = bool(s15_up)
+                dir15 = "UP" if es_up15 else "DOWN"
+                ESTADO["tipo_15m"] = "up" if es_up15 else "down"
+                ESTADO["calidad_15m"] = c15_up if es_up15 else c15_dn
+                ESTADO["score_15m"] = sc15_up if es_up15 else sc15_dn
+                ESTADO["modo_15m"] = m15_up if es_up15 else m15_dn
+                ESTADO["entrada_15m"] = round(close_5m, 2)
+                ESTADO["telegram_15m_enviado"] = True
+                ESTADO["marcadores_15m"].append({
+                    "time": open_15_ms // 1000,
+                    "position": "belowBar" if es_up15 else "aboveBar",
+                    "color": "#ffffff",
+                    "shape": "arrowUp" if es_up15 else "arrowDown",
+                    "text": f"15M {dir15} {ESTADO['score_15m']}%"
+                })
+                ESTADO["marcadores_15m"] = ESTADO["marcadores_15m"][-25:]
+                msg_15 = (
+                    f"⚪🚀 ENTRADA 15M ({ESTADO['calidad_15m']}) • {dir15} 🚀⚪\n"
+                    f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💎 Puntaje: {ESTADO['score_15m']}/100 | ADX 15M: {adx_15m} | RSI7: {rsi7_15m}\n"
+                    f"🧩 Motores: {ESTADO['modo_15m']}\n🎯 Entrada: {ESTADO['entrada_15m']}\n"
+                    f"✅ Conf: {meta15['techo_caja']} | 🛑 Inval: {meta15['piso_caja']}"
+                )
+                registrar_aviso(
+                    f"Señal 15M {ESTADO['calidad_15m']}", "up" if es_up15 else "down",
+                    f"15M • {dir15} @ {ESTADO['entrada_15m']} ({ESTADO['score_15m']}/100)",
+                    f"{ESTADO['modo_15m']} | ADX {adx_15m}", msg_tg=msg_15, clave_unica=f"entrada15_{open_15_ms}"
+                )
+
+    if ESTADO["pausa_manual"]:
+        ESTADO["senal"] = "⏸️ BOT PAUSADO DESDE TELEGRAM (/activar)"
+        ESTADO["detalle"] = "Envía /activar en Telegram para reanudar alertas."
+    elif ESTADO["tipo"] == "neutro":
+        aviso_prox = meta["acercamiento_msg"] or meta15["acercamiento_msg"]
+        tf_prox = "5M" if meta["acercamiento_msg"] else "15M"
+        if ESTADO["radar_activo"] and (ahora_seg - ESTADO["ultimo_radar_ts"]) >= 1200 and aviso_prox and not ESTADO["radar_enviado"] and not (s_up or s_dn):
             with LOCK_TG:
-                if not ESTADO["preparate_avisado"]:
-                    ESTADO["preparate_avisado"] = True
-                    registrar_aviso(
-                        "Pre-alerta",
-                        "prep",
-                        f"PREPÁRATE: SE ACERCA ENTRADA {posible_dir}",
-                        f"Cuerpo: {round(cuerpo, 1)} USD | Delta: {delta_actual} | Bids: {imbalance}%",
-                        enviar_tg=True
-                    )
-
-    senales_up = []
-    if (close_5m - open_5m) >= 12.0 and delta_actual > 1.2 and imbalance >= 38.0:
-        senales_up.append("Impulso+Delta")
-    if low_5m <= zona_soporte + 25.0 and close_5m > open_5m and delta_actual > 0.2:
-        senales_up.append("Rebote Nivel")
-    if cierre_anterior > res_1m and low_5m <= res_1m + 12.0 and close_5m > res_1m and delta_actual > 0.2:
-        senales_up.append("Retesteo 1M")
-    if cierre_anterior <= ema9_prev and close_5m > ema9_actual and delta_actual > 0.8:
-        senales_up.append("Cruce EMA9")
-
-    senales_down = []
-    if (open_5m - close_5m) >= 12.0 and delta_actual < -1.2 and imbalance <= 62.0:
-        senales_down.append("Impulso+Delta")
-    if high_5m >= zona_resistencia - 25.0 and close_5m < open_5m and delta_actual < -0.2:
-        senales_down.append("Rebote Nivel")
-    if cierre_anterior < sup_1m and high_5m >= sup_1m - 12.0 and close_5m < sup_1m and delta_actual < -0.2:
-        senales_down.append("Retesteo 1M")
-    if cierre_anterior >= ema9_prev and close_5m < ema9_actual and delta_actual < -0.8:
-        senales_down.append("Cruce EMA9")
-    if ESTADO["tipo"] == "neutro":
-        if en_ventana and len(senales_up) > len(senales_down):
-            modo = f"{len(senales_up)}/4: " + " + ".join(senales_up)
-            ESTADO["tipo"] = "up"
-            ESTADO["modo"] = modo
-            ESTADO["senal"] = f"ENTRADA UP ({len(senales_up)}/4)"
-            ESTADO["confirmacion"] = round(close_5m, 2)
-            ESTADO["invalidacion"] = round(min(low_5m, ema9_actual) - 10.0, 2)
-            ESTADO["detalle"] = f"{modo} | Delta: {delta_actual} | Bids: {imbalance}%"
-            ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "belowBar", "color": "#3fb950", "shape": "arrowUp", "text": f"UP {len(senales_up)}/4"})
-            ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
+                if not ESTADO["radar_enviado"] and ESTADO["tipo"] == "neutro":
+                    ESTADO["radar_enviado"] = True
+                    ESTADO["ultimo_radar_ts"] = ahora_seg
+                    msg_prox = f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}"
+                    registrar_aviso(f"Proximidad {tf_prox}", "neutro", f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨", aviso_prox, msg_tg=msg_prox, clave_unica=f"prox_{open_time_ms}")
+        if en_ventana_5m and (s_up or s_dn):
             with LOCK_TG:
-                if not ESTADO["telegram_enviado"]:
+                if ESTADO["tipo"] == "neutro" and not ESTADO["telegram_enviado"]:
+                    es_up = bool(s_up)
+                    modo = m_up if es_up else m_dn
+                    calidad = c_up if es_up else c_dn
+                    score = sc_up if es_up else sc_dn
+                    dir_txt = "UP" if es_up else "DOWN"
+                    ESTADO["tipo"] = "up" if es_up else "down"
+                    ESTADO["calidad"], ESTADO["score"], ESTADO["modo"] = calidad, score, modo
+                    ESTADO["entrada"] = round(close_5m, 2)
+                    ESTADO["senal"] = f"5M {dir_txt} • {calidad} ({score}/100)"
+                    ESTADO["detalle"] = f"{modo} | Delta {delta_actual} | ADX {adx_actual}"
                     ESTADO["telegram_enviado"] = True
-                    registrar_aviso(
-                        f"Señal 5m • {modo}",
-                        "up",
-                        f"ENTRADA UP @ {ESTADO['confirmacion']} ({len(senales_up)}/4)",
-                        f"Sistemas: {' + '.join(senales_up)} | Delta: {delta_actual} | Bids: {imbalance}% | Inval: {ESTADO['invalidacion']}",
-                        enviar_tg=True
+                    ESTADO["marcadores"].append({
+                        "time": open_time_ms // 1000,
+                        "position": "belowBar" if es_up else "aboveBar",
+                        "color": "#ffffff",
+                        "shape": "arrowUp" if es_up else "arrowDown",
+                        "text": f"5M {dir_txt} {score}%"
+                    })
+                    ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
+                    info_libro = f"Bids: {meta['imbalance']}%" if es_up else f"Asks: {round(100 - meta['imbalance'], 1)}%"
+                    encabezado = f"🟢🟢 ENTRADA 5M {calidad} • {dir_txt} 🟢🟢" if es_up else f"🔴🔴 ENTRADA 5M {calidad} • {dir_txt} 🔴🔴"
+                    msg_entrada = (
+                        f"{encabezado}\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"💎 Puntaje: {score}/100\n"
+                        f"🧭 Régimen: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual})\n"
+                        f"🧩 Motores: {modo}\n🎯 Entrada: {ESTADO['entrada']}\n"
+                        f"✅ Conf: {meta['techo_caja']} | 🛑 Inval: {meta['piso_caja']}\n"
+                        f"📊 Flujo: Delta {delta_actual} BTC | {info_libro} | 15M: {dir_15m}"
                     )
-        elif en_ventana and len(senales_down) > len(senales_up):
-            modo = f"{len(senales_down)}/4: " + " + ".join(senales_down)
-            ESTADO["tipo"] = "down"
-            ESTADO["modo"] = modo
-            ESTADO["senal"] = f"ENTRADA DOWN ({len(senales_down)}/4)"
-            ESTADO["confirmacion"] = round(close_5m, 2)
-            ESTADO["invalidacion"] = round(max(high_5m, ema9_actual) + 10.0, 2)
-            ESTADO["detalle"] = f"{modo} | Delta: {delta_actual} | Asks: {asks_pct}%"
-            ESTADO["marcadores"].append({"time": open_time_ms // 1000, "position": "aboveBar", "color": "#ff7b72", "shape": "arrowDown", "text": f"DOWN {len(senales_down)}/4"})
-            ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
-            with LOCK_TG:
-                if not ESTADO["telegram_enviado"]:
-                    ESTADO["telegram_enviado"] = True
                     registrar_aviso(
-                        f"Señal 5m • {modo}",
-                        "down",
-                        f"ENTRADA DOWN @ {ESTADO['confirmacion']} ({len(senales_down)}/4)",
-                        f"Sistemas: {' + '.join(senales_down)} | Delta: {delta_actual} | Asks: {asks_pct}% | Inval: {ESTADO['invalidacion']}",
-                        enviar_tg=True
+                        f"Señal 5M {calidad}", "up" if es_up else "down",
+                        f"5M • {dir_txt} @ {ESTADO['entrada']} ({score}/100)",
+                        f"{modo} | ADX {adx_actual} | RSI7 {rsi7_actual}",
+                        msg_tg=msg_entrada, clave_unica=f"entrada_{open_time_ms}"
                     )
         else:
-            ESTADO["senal"] = "ESCANEANDO 4 SISTEMAS LIBRES"
-            ESTADO["detalle"] = f"Delta: {delta_actual} BTC | Bids: {imbalance}% | EMA9: {ema9_actual}"
-    else:
-        if ESTADO["tipo"] == "up":
-            if close_5m <= ESTADO["invalidacion"]:
-                ESTADO["detalle"] = f"⚠️ INVALIDACIÓN TOCADA ({ESTADO['invalidacion']})"
-            elif not ESTADO["retroceso_avisado"] and close_5m < ema9_actual and delta_actual < -2.0:
-                ESTADO["retroceso_avisado"] = True
-                registrar_aviso("Peligro intravela", "down", "POSIBLE RETROCESO BAJISTA INTRAVELA", f"Precio bajo EMA 9 ({ema9_actual}) con Delta {delta_actual}. Evalúa cerrar.", enviar_tg=True)
-        elif ESTADO["tipo"] == "down":
-            if close_5m >= ESTADO["invalidacion"]:
-                ESTADO["detalle"] = f"⚠️ INVALIDACIÓN TOCADA ({ESTADO['invalidacion']})"
-            elif not ESTADO["retroceso_avisado"] and close_5m > ema9_actual and delta_actual > 2.0:
-                ESTADO["retroceso_avisado"] = True
-                registrar_aviso("Peligro intravela", "up", "POSIBLE RETROCESO ALCISTA INTRAVELA", f"Precio sobre EMA 9 ({ema9_actual}) con Delta {delta_actual}. Evalúa cerrar.", enviar_tg=True)
+            ESTADO["senal"] = "VIGILANDO 5 MOTORES (5M + 15M)"
+            ESTADO["detalle"] = f"Conf: {meta['techo_caja']} | Inval: {meta['piso_caja']} | ADX: {adx_actual}"
 
-    serie_raw = r15 if tf == "15m" else (r1 if tf == "1m" else r5)
-    velas = []
-    cierres_tf = []
+    es_15 = (tf == "15m")
+    serie_raw = r15 if es_15 else (r1 if tf == "1m" else r5)
+    velas, deltas, cierres_tf = list(), list(), list()
     for k in serie_raw:
         t_sec = int(k[0]) // 1000
         o, h, l, c = float(k[1]), float(k[2]), float(k[3]), float(k[4])
+        d_val = round(float(k[9]) - (float(k[5]) - float(k[9])), 2)
         velas.append({"time": t_sec, "open": o, "high": h, "low": l, "close": c})
+        deltas.append({"time": t_sec, "value": d_val, "color": "rgba(63, 185, 80, 0.75)" if d_val >= 0 else "rgba(248, 81, 73, 0.75)"})
         cierres_tf.append(c)
 
-    emas_tf = calcular_ema(cierres_tf, 9)
-    ema_serie = [{"time": velas[i]["time"], "value": round(emas_tf[i], 2)} for i in range(len(velas))]
-
+    emas9_tf, emas21_tf, emas50_tf = calcular_ema(cierres_tf, 9), calcular_ema(cierres_tf, 21), calcular_ema(cierres_tf, 50)
+    meta_vis = meta15 if es_15 else meta
+    ent_tipo = ESTADO["tipo_15m"] if es_15 else ESTADO["tipo"]
+    ent_precio = ESTADO["entrada_15m"] if es_15 else ESTADO["entrada"]
     return {
-        "precio": round(close_5m, 2),
-        "reloj": reloj_str,
-        "delta": delta_actual,
-        "imbalance": imbalance,
-        "ema9": ema9_actual,
-        "res_5m": res_5m,
-        "sup_5m": sup_5m,
-        "senal": ESTADO["senal"],
-        "tipo": ESTADO["tipo"],
-        "detalle": ESTADO["detalle"],
-        "avisos": ESTADO["avisos"],
-        "velas": velas,
-        "ema_serie": ema_serie,
-        "marcadores": ESTADO["marcadores"],
-        "tg_activo": ESTADO["tg_activo"],
-        "tg_ok": bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
+        "precio": round(close_5m, 2), "open_5m": round(open_5m, 2), "reloj": reloj_str,
+        "en_ventana": en_ventana_5m, "delta": delta_actual, "imbalance": meta["imbalance"],
+        "ema9": ema9_actual, "ema21": ema21_actual, "ema50": ema50_actual,
+        "techo_caja": meta_vis["techo_caja"], "piso_caja": meta_vis["piso_caja"],
+        "res_sr": meta_vis["res_sr"], "sup_sr": meta_vis["sup_sr"],
+        "senal": ESTADO["senal"], "tipo": ESTADO["tipo"],
+        "confirmacion": ESTADO["confirmacion"], "invalidacion": ESTADO["invalidacion"],
+        "linea_entrada": ent_precio if ent_tipo in ("up", "down") else None,
+        "detalle": ESTADO["detalle"], "preaviso": preaviso, "avisos": ESTADO["avisos"], "velas": velas,
+        "ema9_serie": [{"time": velas[i]["time"], "value": round(emas9_tf[i], 2)} for i in range(len(velas))],
+        "ema21_serie": [{"time": velas[i]["time"], "value": round(emas21_tf[i], 2)} for i in range(len(velas))],
+        "ema50_serie": [{"time": velas[i]["time"], "value": round(emas50_tf[i], 2)} for i in range(len(velas))],
+        "deltas": deltas, "marcadores": ESTADO["marcadores_15m"] if es_15 else ESTADO["marcadores"], "tg_ok": bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
     }
-HTML_PANEL = """<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+HTML_PANEL_HEAD = """<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ARRAIZ • MOISÉS PRO</title>
-<script src="{{ cdn_js }}"></script>
+<script>document.write('<scr'+'ipt src="https://unpkg.'+'com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></scr'+'ipt>');</script>
 <style>
-* { box-sizing:border-box; }
-body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:10px; }
-.header { display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid #21262d; margin-bottom:8px; }
-.reloj { font-size:20px; font-weight:800; color:#58a6ff; }
-.senal-box { text-align:center; padding:10px; border-radius:10px; font-weight:800; font-size:15px; border:1px solid #30363d; margin-bottom:8px; background:#131722; }
-.up { background:rgba(30,132,73,0.22); border-color:#2ea043; color:#3fb950; }
-.down { background:rgba(169,50,38,0.22); border-color:#f85149; color:#ff7b72; }
-.neutro { border-color:#d4ac0d; color:#e3b341; }
-.toolbar { display:flex; flex-wrap:wrap; margin-bottom:6px; gap:5px; }
-.btn { background:#1e222d; color:#d1d4dc; border:1px solid #363a45; padding:5px 9px; border-radius:6px; font-size:12px; font-weight:600; }
-.btn.active { background:#2962ff; color:#fff; border-color:#2962ff; }
-#chart-wrap { width:100%; height:280px; border-radius:8px; overflow:hidden; background:#131722; }
-.aviso { background:#131722; border-left:3px solid #e3b341; padding:7px 9px; border-radius:6px; margin-top:6px; font-size:12px; }
-.aviso.up { border-left-color:#3fb950; }
-.aviso.down { border-left-color:#ff7b72; }
-.aviso.prep { border-left-color:#58a6ff; }
-</style>
-</head>
+  * { box-sizing:border-box; }
+  body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:10px; }
+  .header { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #21262d; padding-bottom:8px; margin-bottom:10px; }
+  .badge { background:#f1c40f; color:#000; font-weight:900; padding:3px 8px; border-radius:6px; font-size:11px; }
+  .reloj { font-size:22px; font-weight:800; color:#58a6ff; line-height:1; text-align:right; }
+  .card { background:#131722; border:1px solid #2a2e39; border-radius:10px; padding:10px; margin-bottom:8px; }
+  .senal-box { text-align:center; padding:11px; font-weight:800; font-size:15px; border:1.5px dashed #484f58; }
+  .up { background:rgba(30,132,73,0.22); border:1.5px solid #2ea043; color:#3fb950; }
+  .down { background:rgba(169,50,38,0.22); border:1.5px solid #f85149; color:#ff7b72; }
+  .neutro { background:rgba(212,172,13,0.08); border-color:#d4ac0d; color:#e3b341; }
+  .toolbar { display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:6px; flex-wrap:wrap; }
+  .btn { background:#1e222d; color:#d1d4dc; border:1px solid #363a45; padding:4px 8px; border-radius:6px; font-size:11px; font-weight:600; cursor:pointer; }
+  .btn.active { background:#2962ff; color:#fff; border-color:#2962ff; }
+  #chart-wrap { width:100%; height:320px; border-radius:8px; overflow:hidden; position:relative; }
+  .aviso-item { background:#0d1117; border:1px solid #21262d; border-left:3px solid #e3b341; padding:7px 9px; border-radius:6px; margin-top:6px; font-size:11px; }
+  .aviso-up { border-left-color:#3fb950; } .aviso-down { border-left-color:#ff7b72; }
+</style></head>
 <body>
-<div class="header">
-  <div><strong>ARRAIZ • MOISÉS PRO</strong> <span id="tg" style="font-size:12px; color:#8b949e;"></span></div>
-  <div id="reloj" class="reloj">05:00</div>
-</div>
-<div id="senalCard" class="senal-box neutro">
-  <div id="senalTxt">CONECTANDO...</div>
-  <div id="detalleTxt" style="font-size:11px; font-weight:500; margin-top:3px; color:#c9d1d9;">--</div>
-</div>
-<div class="toolbar">
-  <button id="b1m" class="btn" onclick="setTF('1m')">1M</button>
-  <button id="b5m" class="btn active" onclick="setTF('5m')">5M</button>
-  <button id="b15m" class="btn" onclick="setTF('15m')">15M</button>
-  <button id="bSR" class="btn active" onclick="toggleSR()">S/R</button>
-  <button id="bEma" class="btn active" onclick="toggleEma()">EMA 9</button>
-  <button class="btn" onclick="centrarGrafico()">Centrar</button>
-  <button id="bPause" class="btn active" onclick="toggleTG()">TG ON</button>
-  <button class="btn" onclick="probarTG()">Probar TG</button>
-</div>
-<div id="chart-wrap"></div>
-<div id="avisos"></div>
+  <div class="header"><div><span class="badge">AM PRO</span> <strong id="precio">--</strong></div><div id="reloj" class="reloj">05:00</div></div>
+  <div id="senalCard" class="card senal-box neutro"><div id="senalTxt">CONECTANDO...</div><div id="detalleTxt" style="font-size:11px; font-weight:400; margin-top:4px; color:#c9d1d9;">--</div><div id="preavisoTxt" style="font-size:10px; margin-top:4px; color:#8b949e;">--</div></div>
+  <div class="card">
+    <div class="toolbar">
+      <div style="display:flex; gap:4px;"><button id="btn1m" class="btn" onclick="cambiarTF('1m')">1M</button><button id="btn5m" class="btn active" onclick="cambiarTF('5m')">5M</button><button id="btn15m" class="btn" onclick="cambiarTF('15m')">15M</button><button id="btnNiveles" class="btn active" onclick="toggleNiveles()">Caja</button><button id="btnSR" class="btn active" onclick="toggleSR()">S/R</button></div>
+      <div style="display:flex; gap:4px;"><button class="btn" onclick="centrarGrafico()">Centrar</button><button class="btn" onclick="probarTelegram()">TG</button></div>
+    </div>
+    <div id="chart-wrap"></div>
+  </div>
+  <div class="card"><div style="display:flex; justify-content:space-between; font-size:12px;"><strong>Notificaciones</strong><span id="tgStatus" style="color:#8b949e;">--</span></div><div id="listaAvisos" style="margin-top:6px; color:#8b949e; font-size:11px;">Sin alertas recientes.</div></div>"""
+HTML_PANEL_JS = """
 <script>
-let tf = '5m';
-let verSR = true;
-let verEma = true;
-let lineaRes = null;
-let lineaSup = null;
-let chart = null;
-let candles = null;
-let ema = null;
-
-if (window.LightweightCharts) {
-  chart = LightweightCharts.createChart(document.getElementById('chart-wrap'), {
-    layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
-    grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
-    timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#2a2e39' },
-    rightPriceScale: { borderColor: '#2a2e39' }
-  });
-  candles = chart.addCandlestickSeries({
-    upColor: '#2ea043', downColor: '#f85149', borderUpColor: '#2ea043',
-    borderDownColor: '#f85149', wickUpColor: '#2ea043', wickDownColor: '#f85149'
-  });
-  ema = chart.addLineSeries({ color: '#f39c12', lineWidth: 2 });
-}
-
-function centrarGrafico() {
-  if (chart) chart.timeScale().fitContent();
-}
-function setTF(n) {
-  tf = n;
-  document.getElementById('b1m').classList.toggle('active', n === '1m');
-  document.getElementById('b5m').classList.toggle('active', n === '5m');
-  document.getElementById('b15m').classList.toggle('active', n === '15m');
+let tfActual = '5m', mostrarNiveles = true, mostrarSR = true, lineasPrecio = new Array();
+const chart = LightweightCharts.createChart(document.getElementById('chart-wrap'), {
+  layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
+  grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
+  timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#2a2e39', rightOffset: 8 },
+  rightPriceScale: { borderColor: '#2a2e39' }
+});
+const candleSeries = chart.addCandlestickSeries({ upColor: '#2ea043', downColor: '#f85149', borderUpColor: '#2ea043', borderDownColor: '#f85149', wickUpColor: '#2ea043', wickDownColor: '#f85149' });
+const ema9Series = chart.addLineSeries({ color: '#f39c12', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+const ema21Series = chart.addLineSeries({ color: '#38bdf8', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+const ema50Series = chart.addLineSeries({ color: '#a855f7', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+function cambiarTF(tf) {
+  tfActual = tf;
+  const tfs = new Array('1m', '5m', '15m');
+  for (let i = 0; i < tfs.length; i++) {
+    document.getElementById('btn' + tfs[i]).classList.toggle('active', tf === tfs[i]);
+  }
   actualizar();
 }
-function toggleSR() {
-  verSR = !verSR;
-  document.getElementById('bSR').classList.toggle('active', verSR);
-  actualizar();
-}
-function toggleEma() {
-  verEma = !verEma;
-  document.getElementById('bEma').classList.toggle('active', verEma);
-  if (ema) ema.applyOptions({ visible: verEma });
-}
-async function toggleTG() {
-  const r = await fetch('/api/toggle_tg');
-  const d = await r.json();
-  const btn = document.getElementById('bPause');
-  btn.innerText = d.tg_activo ? 'TG ON' : 'TG OFF';
-  btn.classList.toggle('active', d.tg_activo);
-}
-async function probarTG() {
-  const r = await fetch('/api/test_tg');
-  const d = await r.json();
-  alert(d.mensaje);
+function toggleNiveles() { mostrarNiveles = !mostrarNiveles; document.getElementById('btnNiveles').classList.toggle('active', mostrarNiveles); actualizar(); }
+function toggleSR() { mostrarSR = !mostrarSR; document.getElementById('btnSR').classList.toggle('active', mostrarSR); actualizar(); }
+function centrarGrafico() { chart.timeScale().fitContent(); }
+async function probarTelegram() { const d = await (await fetch('/api/test_tg')).json(); alert(d.mensaje); actualizar(); }
+function dibujarLineas(d) {
+  for (let i = 0; i < lineasPrecio.length; i++) { candleSeries.removePriceLine(lineasPrecio[i]); }
+  lineasPrecio = new Array();
+  if (mostrarNiveles) {
+    if (d.confirmacion) lineasPrecio.push(candleSeries.createPriceLine({ price: d.confirmacion, color: '#e3b341', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Conf' }));
+    if (d.invalidacion) lineasPrecio.push(candleSeries.createPriceLine({ price: d.invalidacion, color: '#ff7b72', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Inval' }));
+  }
+  if (d.linea_entrada) {
+    lineasPrecio.push(candleSeries.createPriceLine({ price: d.linea_entrada, color: '#ffffff', lineWidth: 1, lineStyle: 0, axisLabelVisible: true, title: '' }));
+  }
 }
 async function actualizar() {
   try {
-    const r = await fetch('/api/datos?tf=' + tf);
-    const d = await r.json();
+    const d = await (await fetch('/api/datos?tf=' + tfActual)).json();
     if (d.error) return;
+    document.getElementById('precio').innerText = 'BTC ' + d.precio.toFixed(1);
     document.getElementById('reloj').innerText = d.reloj;
-    document.getElementById('tg').innerText = d.tg_ok ? (d.tg_activo ? '• TG ON' : '• TG PAUSADO') : '• SIN TG';
-    const card = document.getElementById('senalCard');
-    card.className = 'senal-box ' + d.tipo;
-    document.getElementById('senalTxt').innerText = d.senal + ' | ' + d.precio;
+    document.getElementById('senalCard').className = 'card senal-box ' + d.tipo;
+    document.getElementById('senalTxt').innerText = d.senal;
     document.getElementById('detalleTxt').innerText = d.detalle;
-    if (candles && ema) {
-      candles.setData(d.velas);
-      ema.setData(d.ema_serie);
-      candles.setMarkers(d.marcadores || []);
-      if (lineaRes) { candles.removePriceLine(lineaRes); lineaRes = null; }
-      if (lineaSup) { candles.removePriceLine(lineaSup); lineaSup = null; }
-      if (verSR) {
-        lineaRes = candles.createPriceLine({ price: d.res_5m, color: '#ff7b72', lineWidth: 1, lineStyle: 2, title: 'R 5M' });
-        lineaSup = candles.createPriceLine({ price: d.sup_5m, color: '#58a6ff', lineWidth: 1, lineStyle: 2, title: 'S 5M' });
+    document.getElementById('preavisoTxt').innerText = d.preaviso;
+    candleSeries.setData(d.velas);
+    ema9Series.setData(d.ema9_serie);
+    ema21Series.setData(d.ema21_serie);
+    ema50Series.setData(d.ema50_serie);
+    candleSeries.setMarkers(d.marcadores ? d.marcadores : new Array());
+    dibujarLineas(d);
+    document.getElementById('tgStatus').innerText = d.tg_ok ? '🟢 TG OK' : '🔴 Sin Token';
+    const lista = document.getElementById('listaAvisos');
+    if (!d.avisos || d.avisos.length === 0) {
+      lista.innerHTML = 'Sin alertas recientes.';
+    } else {
+      let h = '';
+      for (let i = 0; i < d.avisos.length; i++) {
+        const a = d.avisos[i];
+        h += '<div class="aviso-item aviso-' + a.direccion + '"><div>' + a.categoria + ' • ' + a.hora + '</div><strong>' + a.titulo + '</strong><div>' + a.subtitulo + '</div></div>';
       }
+      lista.innerHTML = h;
     }
-    document.getElementById('avisos').innerHTML = (d.avisos || []).slice(0, 10).map(a =>
-      `<div class="aviso ${a.direccion}"><strong>${a.titulo}</strong> (${a.hora})<br><span style="color:#c9d1d9; font-size:11px;">${a.subtitulo}</span></div>`
-    ).join('');
   } catch (e) {}
 }
-setInterval(actualizar, 5000);
+window.addEventListener('resize', function() { chart.applyOptions({ width: document.getElementById('chart-wrap').clientWidth }); });
+setInterval(actualizar, 2000);
 actualizar();
-</script>
-</body>
-</html>
-"""
+</script>"""
+HTML_PANEL_OVERLAYS = """
+<style>
+  #caja-estructural-box { position:absolute; display:none; pointer-events:none; border:1.5px dashed #F1C40F; background:rgba(241,196,15,0.08); box-sizing:border-box; z-index:12; border-radius:3px; }
+  #sr-overlay-layer { position:absolute; inset:0; pointer-events:none; z-index:11; overflow:hidden; }
+  .sr-line { position:absolute; height:1px; opacity:0.9; }
+  .sr-pill { position:absolute; right:6px; top:-9px; font-size:9px; font-weight:700; padding:1px 6px; border-radius:999px; background:rgba(11,14,20,0.92); border:1px solid currentColor; white-space:nowrap; }
+</style>
+<script>
+(function() {
+  const wrap = document.getElementById('chart-wrap');
+  if (!wrap) return;
+  const box = document.createElement('div');
+  box.id = 'caja-estructural-box';
+  wrap.appendChild(box);
+  const srLayer = document.createElement('div');
+  srLayer.id = 'sr-overlay-layer';
+  wrap.appendChild(srLayer);
+  let ultDatos = null;
+  function renderOverlays() {
+    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) {
+      box.style.display = 'none';
+      srLayer.innerHTML = '';
+      return;
+    }
+    if (mostrarNiveles) {
+      const vIni = ultDatos.velas[ultDatos.velas.length - 18];
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja);
+      const y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
+      const x1 = chart.timeScale().timeToCoordinate(vIni.time);
+      const x2 = chart.timeScale().timeToCoordinate(vFin.time);
+      if (y1 !== null && y2 !== null && x1 !== null && x2 !== null) {
+        box.style.display = 'block';
+        box.style.left = Math.min(x1, x2) + 'px';
+        box.style.width = Math.max(20, Math.abs(x2 - x1)) + 'px';
+        box.style.top = Math.min(y1, y2) + 'px';
+        box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
+      } else {
+        box.style.display = 'none';
+      }
+    } else {
+      box.style.display = 'none';
+    }
+    srLayer.innerHTML = '';
+    if (mostrarSR && (tfActual === '5m' || tfActual === '15m')) {
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const xFin = chart.timeScale().timeToCoordinate(vFin.time);
+      const xMax = xFin !== null ? xFin + 42 : wrap.clientWidth;
+      const usadasY = new Array();
+      function pintar(arr, col, rgb, lbl) {
+        if (!arr) return;
+        for (let i = 0; i < arr.length; i++) {
+          const it = arr[i];
+          const y = candleSeries.priceToCoordinate(it.precio);
+          const x0 = chart.timeScale().timeToCoordinate(it.time);
+          const ocupada = usadasY.some(function(u) { return Math.abs(u - y) < 16; });
+          if (y !== null && x0 !== null && xMax > x0 && !ocupada) {
+            usadasY.push(y);
+            const xIni = Math.max(0, x0);
+            const line = document.createElement('div');
+            line.className = 'sr-line';
+            line.style.top = Math.round(y) + 'px';
+            line.style.left = xIni + 'px';
+            line.style.width = Math.max(24, xMax - xIni) + 'px';
+            line.style.background = 'linear-gradient(90deg, rgba(' + rgb + ',0.18) 0%, rgba(' + rgb + ',0.85) 100%)';
+            line.innerHTML = '<span class="sr-pill" style="color:' + col + ';">' + lbl + ' ' + it.precio + '</span>';
+            srLayer.appendChild(line);
+          }
+        }
+      }
+      pintar(ultDatos.res_sr, '#38bdf8', '56,189,248', 'R');
+      pintar(ultDatos.sup_sr, '#2dd4bf', '45,212,191', 'S');
+    }
+  }
+  const origDibujar = dibujarLineas;
+  dibujarLineas = function(d) { ultDatos = d; origDibujar(d); renderOverlays(); };
+  chart.timeScale().subscribeVisibleLogicalRangeChange(renderOverlays);
+})();
+</script></body></html>"""
+
+HTML_PANEL = HTML_PANEL_HEAD + HTML_PANEL_JS + HTML_PANEL_OVERLAYS
+def escuchar_comandos_telegram():
+    ultimo_id = 0
+    while True:
+        try:
+            if TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
+                resp = requests.get(
+                    f"https://{TG_HOST}/bot{TELEGRAM_TOKEN}/getUpdates",
+                    params={"offset": ultimo_id + 1, "timeout": 10},
+                    timeout=15
+                ).json()
+                for upd in (resp.get("result") or list()):
+                    ultimo_id = upd["update_id"]
+                    msg = upd.get("message", {})
+                    if str(msg.get("chat", {}).get("id", "")) != TELEGRAM_CHAT_ID:
+                        continue
+                    texto = msg.get("text", "").strip().lower()
+                    if texto == "/pausa":
+                        ESTADO["pausa_manual"] = True
+                        enviar_tg_directo("⏸️ BOT PAUSADO MANUALMENTE.\nEnvía /activar cuando quieras volver.")
+                    elif texto == "/activar":
+                        ESTADO["pausa_manual"] = False
+                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\n5 Motores libres en 5M y 15M.")
+                    elif texto == "/radar off":
+                        ESTADO["radar_activo"] = False
+                        enviar_tg_directo("🔕 AVISOS DE PROXIMIDAD SILENCIADOS.\nSolo recibirás entradas y cierres.")
+                    elif texto == "/radar on":
+                        ESTADO["radar_activo"] = True
+                        enviar_tg_directo("🔭 AVISOS DE PROXIMIDAD 5M / 15M ACTIVADOS.")
+                    elif texto == "/estado":
+                        verificar_reset_diario()
+                        total = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
+                        ef = round((ESTADO["wins_hoy"] / total) * 100, 1) if total > 0 else 0.0
+                        estado_txt = "PAUSADO" if ESTADO["pausa_manual"] else "ACTIVO 24/7"
+                        racha_txt = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({ef}%)"
+                        enviar_tg_directo(
+                            f"📊 ESTADO • ARRAIZ MOISÉS PRO\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                            f"⚙️ Motor: {estado_txt} (Uptime: {formato_uptime()})\n"
+                            f"🧭 Régimen: {ESTADO['regimen']}\n"
+                            f"✅ Conf. Caja: {ESTADO['confirmacion']} | 🛑 Inval: {ESTADO['invalidacion']}\n"
+                            f"🏆 Racha hoy: {racha_txt}"
+                        )
+        except Exception:
+            time.sleep(5)
+        time.sleep(1)
+
 def vigia_autonomo_24_7():
     while True:
         try:
@@ -409,30 +740,39 @@ def vigia_autonomo_24_7():
         time.sleep(3)
 
 threading.Thread(target=vigia_autonomo_24_7, daemon=True).start()
+threading.Thread(target=escuchar_comandos_telegram, daemon=True).start()
+
+@app.route("/ping")
+def ping():
+    return f"OK • Uptime: {formato_uptime()}", 200
 
 @app.route("/")
+@requires_auth
 def index():
-    return render_template_string(HTML_PANEL, cdn_js=CDN_JS)
+    return render_template_string(HTML_PANEL)
 
 @app.route("/api/datos")
+@requires_auth
 def api_datos():
-    tf = request.args.get("tf", "5m")
     try:
-        return jsonify(obtener_datos_binance(tf))
+        return jsonify(obtener_datos_binance(request.args.get("tf", "5m")))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-@app.route("/api/toggle_tg")
-def api_toggle_tg():
-    ESTADO["tg_activo"] = not ESTADO["tg_activo"]
-    return jsonify({"tg_activo": ESTADO["tg_activo"]})
-
 @app.route("/api/test_tg")
+@requires_auth
 def api_test_tg():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
-    registrar_aviso("Prueba", "up", "TELEGRAM ACTIVO ✅", "4 sistemas libres + pre-alerta PREPÁRATE operando.", enviar_tg=True)
-    return jsonify({"mensaje": "✅ Alerta de prueba enviada a Telegram."})
+    msg_prueba = (
+        f"🟢🟢 MOTOR SISTEMÁTICO ACTIVO ✅ 🟢🟢\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango\n"
+        f"🎯 Puntaje objetivo: 0 a 100 pts (Confiable >= 75)\n"
+        f"⏱️ Uptime actual: {formato_uptime()}\n"
+        f"📲 Comandos: /estado | /pausa | /activar | /radar off | /radar on"
+    )
+    registrar_aviso("Prueba del sistema", "up", "MOTOR SISTEMÁTICO ACTIVO ✅", "Multi-Régimen 5M y 15M listo.", msg_tg=msg_prueba)
+    return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
