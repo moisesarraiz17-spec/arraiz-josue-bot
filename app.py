@@ -385,32 +385,32 @@ def evaluar_motor_sistematico(r_klines, depth, delta_actual, ema9, ema21, ema50,
         if (es_ruptura and vol_ratio >= 0.80) or (es_giro and rsi7 >= 52.0) or (adx >= 22.0):
             pts += 10
         return max(0, min(100, pts))
-    votos_up = int(toco_piso_caja or cerca_sup_sr or rompio_res_sr or rompio_techo_caja) + int(tendencia_15m_up or emas_alcistas) + int(delta_actual >= 1.2 and imbalance >= 42.0)
-    votos_dn = int(toco_techo_caja or cerca_res_sr or rompio_sup_sr or rompio_piso_caja) + int(tendencia_15m_down or emas_bajistas) + int(delta_actual <= -1.2 and asks_pct >= 42.0)
+    votos_up = int(toco_piso_caja or cerca_sup_sr or rompio_res_sr or rompio_techo_caja) + int(tendencia_15m_up or emas_alcistas) + int(delta_actual >= 0.8 and imbalance >= 38.0)
+    votos_dn = int(toco_techo_caja or cerca_res_sr or rompio_sup_sr or rompio_piso_caja) + int(tendencia_15m_down or emas_bajistas) + int(delta_actual <= -0.8 and asks_pct >= 38.0)
 
     senal_up, modo_up, cal_up, score_up = False, "", "", 0
-    if not mercado_muerto and flujo_up and votos_up >= 2:
+    if not mercado_muerto and flujo_up and votos_up >= 1:
         if rompio_techo_caja or rompio_res_sr:
             senal_up, modo_up = True, f"M1 • Ruptura Expansión {etiqueta_tf}"
             score_up = calcular_puntaje_up(True, False)
-        elif adx >= 22.0 and pullback_up:
+        elif adx >= 20.0 and pullback_up:
             senal_up, modo_up = True, f"M2 • Pullback Tendencia {etiqueta_tf} (ADX {adx})"
             score_up = calcular_puntaje_up(False, False)
-        elif (toco_piso_caja or cerca_sup_sr) and close_v > piso_caja + 2.0 and rsi7 <= 62.0:
+        elif (toco_piso_caja or cerca_sup_sr) and close_v > piso_caja + 1.5 and rsi7 <= 68.0:
             senal_up, modo_up = True, f"M3 • Reversión en Soporte {etiqueta_tf} (RSI7 {rsi7})"
             score_up = calcular_puntaje_up(False, True)
         if senal_up:
             cal_up = "CONFIABLE" if score_up >= 75 else "ALTO RIESGO"
 
     senal_down, modo_down, cal_down, score_down = False, "", "", 0
-    if not mercado_muerto and flujo_down and votos_dn >= 2:
+    if not mercado_muerto and flujo_down and votos_dn >= 1:
         if rompio_piso_caja or rompio_sup_sr:
             senal_down, modo_down = True, f"M1 • Ruptura Expansión {etiqueta_tf}"
             score_down = calcular_puntaje_down(True, False)
-        elif adx >= 22.0 and pullback_down:
+        elif adx >= 20.0 and pullback_down:
             senal_down, modo_down = True, f"M2 • Pullback Tendencia {etiqueta_tf} (ADX {adx})"
             score_down = calcular_puntaje_down(False, False)
-        elif (toco_techo_caja or cerca_res_sr) and close_v < techo_caja - 2.0 and rsi7 >= 38.0:
+        elif (toco_techo_caja or cerca_res_sr) and close_v < techo_caja - 1.5 and rsi7 >= 32.0:
             senal_down, modo_down = True, f"M3 • Reversión en Resistencia {etiqueta_tf} (RSI7 {rsi7})"
             score_down = calcular_puntaje_down(False, True)
         if senal_down:
@@ -477,7 +477,7 @@ def obtener_datos_binance(tf="5m"):
     )
     ESTADO["confirmacion"], ESTADO["invalidacion"], ESTADO["regimen"] = meta["techo_caja"], meta["piso_caja"], meta["regimen"]
     en_ventana_optima = 65 <= restante_seg <= 280
-    en_ventana_15m = 120 <= restante_15_seg <= 860
+    en_ventana_15m = 45 <= restante_15_seg <= 895
     en_pausa = ESTADO["pausa_manual"] or (ahora_seg < ESTADO["pausa_hasta"])
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
     preaviso = f"Régimen 5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
@@ -751,14 +751,60 @@ async function actualizar() {
     document.getElementById('tgStatus').innerText = d.tg_ok ? '🟢 Telegram Conectado' : '🔴 Sin Token TG';
     const lista = document.getElementById('listaAvisos');
     lista.innerHTML = (!d.avisos || d.avisos.length === 0) ? 'Sin alertas registradas en esta sesión todavía.' :
-      d.avisos.map(a => `<div class="aviso-item aviso-${a.direccion}"><div style="color:#8b949e; font-size:10px;">${a.categoria} • ${a.hora}</div><div style="font-weight:700; margin-top:2px;">${a.titulo}</div><div style="color:#c9d1d9; font-size:11px; margin-top:2px;">${a.subtitulo}</div></div>`).join('');
+      d.avisos.map(a => `<div class="aviso-item aviso-${a.direccion}"><div style="color:#8b949e; font-size:10px;">${a.categoria} • ${a.hora}</div><div style="font-weight:700; margin-top:2px;">${a
+HTML_PANEL_JS_2 = """
+async function actualizar() {
+  try {
+    const d = await (await fetch('/api/datos?tf=' + tfActual)).json();
+    if (d.error) return;
+    document.getElementById('precio').innerText = d.precio.toFixed(1);
+    document.getElementById('open5m').innerText = d.open_5m.toFixed(1);
+    document.getElementById('ema9').innerText = d.ema9.toFixed(1) + ' / ' + d.ema21.toFixed(1);
+    document.getElementById('reloj').innerText = d.reloj;
+    const winTag = document.getElementById('winTag');
+    winTag.innerText = d.en_ventana ? '🟢 VENTANA ÓPTIMA ACTIVA' : 'VENTANA 5M / 15M';
+    winTag.style.color = d.en_ventana ? '#3fb950' : '#8b949e';
+    document.getElementById('conf').innerText = d.confirmacion ? d.confirmacion.toFixed(1) : '--';
+    document.getElementById('inval').innerText = d.invalidacion ? d.invalidacion.toFixed(1) : '--';
+    const elDelta = document.getElementById('delta');
+    elDelta.innerText = (d.delta >= 0 ? '+' : '') + d.delta + ' BTC';
+    elDelta.style.color = d.delta >= 0 ? '#3fb950' : '#ff7b72';
+    document.getElementById('imb').innerText = d.imbalance + '% Compra';
+    document.getElementById('senalCard').className = 'card senal-box ' + d.tipo;
+    document.getElementById('senalTxt').innerText = d.senal;
+    document.getElementById('detalleTxt').innerText = d.detalle;
+    document.getElementById('preavisoTxt').innerText = d.preaviso;
+    candleSeries.setData(d.velas);
+    ema9Series.setData(d.ema9_serie);
+    ema21Series.setData(d.ema21_serie);
+    ema50Series.setData(d.ema50_serie);
+    candleSeries.setMarkers(d.marcadores ? d.marcadores : []);
+    deltaSeries.setData(d.deltas);
+    dibujarLineas(d);
+    document.getElementById('tgStatus').innerText = d.tg_ok ? '🟢 Telegram Conectado' : '🔴 Sin Token TG';
+    const lista = document.getElementById('listaAvisos');
+    if (!d.avisos || d.avisos.length === 0) {
+      lista.innerHTML = 'Sin alertas registradas en esta sesión todavía.';
+    } else {
+      let htmlAvisos = '';
+      for (let i = 0; i < d.avisos.length; i++) {
+        const a = d.avisos[i];
+        htmlAvisos += '<div class="aviso-item aviso-' + a.direccion + '">'
+          + '<div style="color:#8b949e; font-size:10px;">' + a.categoria + ' • ' + a.hora + '</div>'
+          + '<div style="font-weight:700; margin-top:2px;">' + a.titulo + '</div>'
+          + '<div style="color:#c9d1d9; font-size:11px; margin-top:2px;">' + a.subtitulo + '</div>'
+          + '</div>';
+      }
+      lista.innerHTML = htmlAvisos;
+    }
   } catch (e) {}
 }
-window.addEventListener('resize', () => {
+window.addEventListener('resize', function() {
   chart.applyOptions({ width: document.getElementById('chart-wrap').clientWidth });
   deltaChart.applyOptions({ width: document.getElementById('delta-wrap').clientWidth });
 });
-setInterval(actualizar, 2000); actualizar();
+setInterval(actualizar, 2000);
+actualizar();
 </script>"""
 HTML_PANEL_OVERLAYS = """
 <style>
@@ -769,45 +815,77 @@ HTML_PANEL_OVERLAYS = """
 </style>
 <script>
 (function() {
-  const wrap = document.getElementById('chart-wrap'); if (!wrap) return;
-  const box = document.createElement('div'); box.id = 'caja-estructural-box'; wrap.appendChild(box);
-  const srLayer = document.createElement('div'); srLayer.id = 'sr-overlay-layer'; wrap.appendChild(srLayer);
+  const wrap = document.getElementById('chart-wrap');
+  if (!wrap) return;
+  const box = document.createElement('div');
+  box.id = 'caja-estructural-box';
+  wrap.appendChild(box);
+  const srLayer = document.createElement('div');
+  srLayer.id = 'sr-overlay-layer';
+  wrap.appendChild(srLayer);
   let ultDatos = null;
   function renderOverlays() {
-    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) { box.style.display = 'none'; srLayer.innerHTML = ''; return; }
+    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) {
+      box.style.display = 'none';
+      srLayer.innerHTML = '';
+      return;
+    }
     if (mostrarNiveles) {
-      const vIni = ultDatos.velas[ultDatos.velas.length - 18], vFin = ultDatos.velas[ultDatos.velas.length - 1];
-      const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja), y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
-      const x1 = chart.timeScale().timeToCoordinate(vIni.time), x2 = chart.timeScale().timeToCoordinate(vFin.time);
+      const vIni = ultDatos.velas[ultDatos.velas.length - 18];
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja);
+      const y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
+      const x1 = chart.timeScale().timeToCoordinate(vIni.time);
+      const x2 = chart.timeScale().timeToCoordinate(vFin.time);
       if (y1 !== null && y2 !== null && x1 !== null && x2 !== null) {
-        box.style.display = 'block'; box.style.left = Math.min(x1, x2) + 'px'; box.style.width = Math.max(20, Math.abs(x2 - x1)) + 'px';
-        box.style.top = Math.min(y1, y2) + 'px'; box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
-      } else box.style.display = 'none';
-    } else box.style.display = 'none';
+        box.style.display = 'block';
+        box.style.left = Math.min(x1, x2) + 'px';
+        box.style.width = Math.max(20, Math.abs(x2 - x1)) + 'px';
+        box.style.top = Math.min(y1, y2) + 'px';
+        box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
+      } else {
+        box.style.display = 'none';
+      }
+    } else {
+      box.style.display = 'none';
+    }
     srLayer.innerHTML = '';
     if (mostrarSR && (tfActual === '5m' || tfActual === '15m')) {
-      const vFin = ultDatos.velas[ultDatos.velas.length - 1], xFin = chart.timeScale().timeToCoordinate(vFin.time);
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const xFin = chart.timeScale().timeToCoordinate(vFin.time);
       const xMax = xFin !== null ? xFin + 42 : wrap.clientWidth;
-      const usadasY = [];
-      const pintar = (arr, col, rgb, lbl) => (arr || []).forEach(it => {
-        const y = candleSeries.priceToCoordinate(it.precio), x0 = chart.timeScale().timeToCoordinate(it.time);
-        if (y !== null && x0 !== null && xMax > x0 && !usadasY.some(u => Math.abs(u - y) < 16)) {
-          usadasY.push(y);
-          const xIni = Math.max(0, x0);
-          const line = document.createElement('div'); line.className = 'sr-line';
-          line.style.top = Math.round(y) + 'px'; line.style.left = xIni + 'px';
-          line.style.width = Math.max(24, xMax - xIni) + 'px';
-          line.style.background = `linear-gradient(90deg, rgba(${rgb},0.18) 0%, rgba(${rgb},0.85) 100%)`;
-          line.innerHTML = `<span class="sr-pill" style="color:${col};">${lbl} ${it.precio}</span>`;
-          srLayer.appendChild(line);
+      const usadasY = new Array();
+      function pintar(arr, col, rgb, lbl) {
+        if (!arr) return;
+        for (let i = 0; i < arr.length; i++) {
+          const it = arr[i];
+          const y = candleSeries.priceToCoordinate(it.precio);
+          const x0 = chart.timeScale().timeToCoordinate(it.time);
+          const ocupada = usadasY.some(function(u) { return Math.abs(u - y) < 16; });
+          if (y !== null && x0 !== null && xMax > x0 && !ocupada) {
+            usadasY.push(y);
+            const xIni = Math.max(0, x0);
+            const line = document.createElement('div');
+            line.className = 'sr-line';
+            line.style.top = Math.round(y) + 'px';
+            line.style.left = xIni + 'px';
+            line.style.width = Math.max(24, xMax - xIni) + 'px';
+            line.style.background = 'linear-gradient(90deg, rgba(' + rgb + ',0.18) 0%, rgba(' + rgb + ',0.85) 100%)';
+            line.innerHTML = '<span class="sr-pill" style="color:' + col + ';">' + lbl + ' ' + it.precio + '</span>';
+            srLayer.appendChild(line);
+          }
         }
-      });
+      }
       pintar(ultDatos.res_sr, '#38bdf8', '56,189,248', 'R');
       pintar(ultDatos.sup_sr, '#2dd4bf', '45,212,191', 'S');
     }
   }
   const origDibujar = dibujarLineas;
-  dibujarLineas = function(d) { ultDatos = d; origDibujar(d); renderOverlays(); };
+  dibujarLineas = function(d) {
+    ultDatos = d;
+    origDibujar(d);
+    renderOverlays();
+  };
   chart.timeScale().subscribeVisibleLogicalRangeChange(renderOverlays);
 })();
 </script></body></html>"""
@@ -823,7 +901,8 @@ def escuchar_comandos_telegram():
                     params={"offset": ultimo_id + 1, "timeout": 10},
                     timeout=15
                 ).json()
-                for upd in resp.get("result", []):
+                lista_upd = resp.get("result") or list()
+                for upd in lista_upd:
                     ultimo_id = upd["update_id"]
                     msg = upd.get("message", {})
                     if str(msg.get("chat", {}).get("id", "")) != TELEGRAM_CHAT_ID:
