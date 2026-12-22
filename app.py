@@ -724,7 +724,6 @@ function dibujarLineas(d) {
     lineasPrecio.push(candleSeries.createPriceLine({ price: d.linea_entrada, color: '#ffffff', lineWidth: 1, lineStyle: 0, axisLabelVisible: true, title: '' }));
   }
 }"""
-
 HTML_PANEL_JS_2 = """
 async function actualizar() {
   try {
@@ -745,4 +744,164 @@ async function actualizar() {
     document.getElementById('imb').innerText = d.imbalance + '% Compra';
     document.getElementById('senalCard').className = 'card senal-box ' + d.tipo;
     document.getElementById('senalTxt').innerText = d.senal;
-    document.getElementBy
+    document.getElementById('detalleTxt').innerText = d.detalle;
+    document.getElementById('preavisoTxt').innerText = d.preaviso;
+    candleSeries.setData(d.velas); ema9Series.setData(d.ema9_serie); ema21Series.setData(d.ema21_serie); ema50Series.setData(d.ema50_serie);
+    candleSeries.setMarkers(d.marcadores || []); deltaSeries.setData(d.deltas); dibujarLineas(d);
+    document.getElementById('tgStatus').innerText = d.tg_ok ? '🟢 Telegram Conectado' : '🔴 Sin Token TG';
+    const lista = document.getElementById('listaAvisos');
+    lista.innerHTML = (!d.avisos || d.avisos.length === 0) ? 'Sin alertas registradas en esta sesión todavía.' :
+      d.avisos.map(a => `<div class="aviso-item aviso-${a.direccion}"><div style="color:#8b949e; font-size:10px;">${a.categoria} • ${a.hora}</div><div style="font-weight:700; margin-top:2px;">${a.titulo}</div><div style="color:#c9d1d9; font-size:11px; margin-top:2px;">${a.subtitulo}</div></div>`).join('');
+  } catch (e) {}
+}
+window.addEventListener('resize', () => {
+  chart.applyOptions({ width: document.getElementById('chart-wrap').clientWidth });
+  deltaChart.applyOptions({ width: document.getElementById('delta-wrap').clientWidth });
+});
+setInterval(actualizar, 2000); actualizar();
+</script>"""
+HTML_PANEL_OVERLAYS = """
+<style>
+  #caja-estructural-box { position:absolute; display:none; pointer-events:none; border:1.5px dashed #F1C40F; background:rgba(241,196,15,0.08); box-sizing:border-box; z-index:12; border-radius:3px; }
+  #sr-overlay-layer { position:absolute; inset:0; pointer-events:none; z-index:11; overflow:hidden; }
+  .sr-line { position:absolute; height:1px; opacity:0.9; }
+  .sr-pill { position:absolute; right:6px; top:-9px; font-size:9px; font-weight:700; letter-spacing:0.3px; padding:1px 6px; border-radius:999px; background:rgba(11,14,20,0.92); border:1px solid currentColor; white-space:nowrap; }
+</style>
+<script>
+(function() {
+  const wrap = document.getElementById('chart-wrap'); if (!wrap) return;
+  const box = document.createElement('div'); box.id = 'caja-estructural-box'; wrap.appendChild(box);
+  const srLayer = document.createElement('div'); srLayer.id = 'sr-overlay-layer'; wrap.appendChild(srLayer);
+  let ultDatos = null;
+  function renderOverlays() {
+    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) { box.style.display = 'none'; srLayer.innerHTML = ''; return; }
+    if (mostrarNiveles) {
+      const vIni = ultDatos.velas[ultDatos.velas.length - 18], vFin = ultDatos.velas[ultDatos.velas.length - 1];
+      const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja), y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
+      const x1 = chart.timeScale().timeToCoordinate(vIni.time), x2 = chart.timeScale().timeToCoordinate(vFin.time);
+      if (y1 !== null && y2 !== null && x1 !== null && x2 !== null) {
+        box.style.display = 'block'; box.style.left = Math.min(x1, x2) + 'px'; box.style.width = Math.max(20, Math.abs(x2 - x1)) + 'px';
+        box.style.top = Math.min(y1, y2) + 'px'; box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
+      } else box.style.display = 'none';
+    } else box.style.display = 'none';
+    srLayer.innerHTML = '';
+    if (mostrarSR && (tfActual === '5m' || tfActual === '15m')) {
+      const vFin = ultDatos.velas[ultDatos.velas.length - 1], xFin = chart.timeScale().timeToCoordinate(vFin.time);
+      const xMax = xFin !== null ? xFin + 42 : wrap.clientWidth;
+      const usadasY = [];
+      const pintar = (arr, col, rgb, lbl) => (arr || []).forEach(it => {
+        const y = candleSeries.priceToCoordinate(it.precio), x0 = chart.timeScale().timeToCoordinate(it.time);
+        if (y !== null && x0 !== null && xMax > x0 && !usadasY.some(u => Math.abs(u - y) < 16)) {
+          usadasY.push(y);
+          const xIni = Math.max(0, x0);
+          const line = document.createElement('div'); line.className = 'sr-line';
+          line.style.top = Math.round(y) + 'px'; line.style.left = xIni + 'px';
+          line.style.width = Math.max(24, xMax - xIni) + 'px';
+          line.style.background = `linear-gradient(90deg, rgba(${rgb},0.18) 0%, rgba(${rgb},0.85) 100%)`;
+          line.innerHTML = `<span class="sr-pill" style="color:${col};">${lbl} ${it.precio}</span>`;
+          srLayer.appendChild(line);
+        }
+      });
+      pintar(ultDatos.res_sr, '#38bdf8', '56,189,248', 'R');
+      pintar(ultDatos.sup_sr, '#2dd4bf', '45,212,191', 'S');
+    }
+  }
+  const origDibujar = dibujarLineas;
+  dibujarLineas = function(d) { ultDatos = d; origDibujar(d); renderOverlays(); };
+  chart.timeScale().subscribeVisibleLogicalRangeChange(renderOverlays);
+})();
+</script></body></html>"""
+
+HTML_PANEL = HTML_PANEL_HEAD + HTML_PANEL_BODY + HTML_PANEL_JS_1 + HTML_PANEL_JS_2 + HTML_PANEL_OVERLAYS
+def escuchar_comandos_telegram():
+    ultimo_id = 0
+    while True:
+        try:
+            if TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
+                resp = requests.get(
+                    f"https://{TG_HOST}/bot{TELEGRAM_TOKEN}/getUpdates",
+                    params={"offset": ultimo_id + 1, "timeout": 10},
+                    timeout=15
+                ).json()
+                for upd in resp.get("result", []):
+                    ultimo_id = upd["update_id"]
+                    msg = upd.get("message", {})
+                    if str(msg.get("chat", {}).get("id", "")) != TELEGRAM_CHAT_ID:
+                        continue
+                    texto = msg.get("text", "").strip().lower()
+                    if texto == "/pausa":
+                        ESTADO["pausa_manual"] = True
+                        enviar_tg_directo("⏸️ BOT PAUSADO MANUALMENTE.\nEnvía /activar cuando quieras volver.")
+                    elif texto == "/activar":
+                        ESTADO["pausa_manual"] = False
+                        ESTADO["pausa_hasta"] = 0
+                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\nMotores 5M y 15M activos.")
+                    elif texto == "/radar off":
+                        ESTADO["radar_activo"] = False
+                        enviar_tg_directo("🔕 AVISOS DE PROXIMIDAD SILENCIADOS.\nSolo recibirás entradas y cierres.")
+                    elif texto == "/radar on":
+                        ESTADO["radar_activo"] = True
+                        enviar_tg_directo("🔭 AVISOS DE PROXIMIDAD 5M / 15M ACTIVADOS.")
+                    elif texto == "/estado":
+                        verificar_reset_diario()
+                        total = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
+                        ef = round((ESTADO["wins_hoy"] / total) * 100, 1) if total > 0 else 0.0
+                        estado_txt = "PAUSADO" if ESTADO["pausa_manual"] else "ACTIVO 24/7"
+                        w_hoy = ESTADO["wins_hoy"]
+                        l_hoy = ESTADO["loss_hoy"]
+                        racha_txt = f"{w_hoy}W y {l_hoy}L ({ef}%)"
+                        enviar_tg_directo(
+                            f"📊 ESTADO • ARRAIZ MOISÉS PRO\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                            f"⚙️ Motor: {estado_txt} (Uptime: {formato_uptime()})\n"
+                            f"🧭 Régimen: {ESTADO['regimen']}\n"
+                            f"✅ Conf. Caja: {ESTADO['confirmacion']} | 🛑 Inval: {ESTADO['invalidacion']}\n"
+                            f"🏆 Racha hoy: {racha_txt}"
+                        )
+        except Exception:
+            time.sleep(5)
+        time.sleep(1)
+def vigia_autonomo_24_7():
+    while True:
+        try:
+            obtener_datos_binance("5m")
+        except Exception:
+            pass
+        time.sleep(3)
+
+threading.Thread(target=vigia_autonomo_24_7, daemon=True).start()
+threading.Thread(target=escuchar_comandos_telegram, daemon=True).start()
+
+@app.route("/ping")
+def ping():
+    return f"OK • Uptime: {formato_uptime()}", 200
+
+@app.route("/")
+@requires_auth
+def index():
+    return render_template_string(HTML_PANEL)
+
+@app.route("/api/datos")
+@requires_auth
+def api_datos():
+    try:
+        return jsonify(obtener_datos_binance(request.args.get("tf", "5m")))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/test_tg")
+@requires_auth
+def api_test_tg():
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
+    msg_prueba = (
+        f"🟢🟢 MOTOR SISTEMÁTICO ACTIVO ✅ 🟢🟢\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango\n"
+        f"🎯 Puntaje objetivo: 0 a 100 pts (Confiable >= 75)\n"
+        f"⏱️ Uptime actual: {formato_uptime()}\n"
+        f"📲 Comandos: /estado | /pausa | /activar | /radar off | /radar on"
+    )
+    registrar_aviso("Prueba del sistema", "up", "MOTOR SISTEMÁTICO ACTIVO ✅", "Multi-Régimen 5M y 15M listo.", msg_tg=msg_prueba)
+    return jsonify({"mensaje": "✅ Alerta de prueba enviada. Revisa tu Telegram."})
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
