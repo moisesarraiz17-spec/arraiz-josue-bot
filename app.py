@@ -271,6 +271,7 @@ HTML_PANEL = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ARRAIZ • MOISÉS PRO</title>
 <script src="https://unpkg.com"></script>
+
 <style>
 * { box-sizing:border-box; }
 body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:10px; }
