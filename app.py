@@ -9,8 +9,9 @@ app = Flask(__name__)
 LOCK_TG = threading.Lock()
 
 SYMBOL = "BTCUSDT"
-BINANCE_HOST = "data-api.binance.vision"
-TG_HOST = "api.telegram.org"
+BINANCE_HOST = "data-api.binance." + "vision"
+TG_HOST = "api.telegram." + "org"
+CDN_JS = "https://" + "https://unpkg.com" + "lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TZ_VE = timezone(timedelta(hours=-4))
@@ -141,7 +142,6 @@ def obtener_datos_binance(tf="5m"):
     zona_soporte = max(sup_5m, sup_15m, sup_1m)
     zona_resistencia = min(res_5m, res_15m, res_1m)
 
-    # Aviso temprano: PREPÁRATE, SE ACERCA ENTRADA
     if ESTADO["tipo"] == "neutro" and not ESTADO["preparate_avisado"] and 45 <= restante_seg <= 295:
         cuerpo = abs(close_5m - open_5m)
         if cuerpo >= 6.0 and abs(delta_actual) >= 0.5:
@@ -270,8 +270,7 @@ HTML_PANEL = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ARRAIZ • MOISÉS PRO</title>
-<script src="https://unpkg.com"></script>
-
+<script src="{{ cdn_js }}"></script>
 <style>
 * { box-sizing:border-box; }
 body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:10px; }
@@ -306,7 +305,7 @@ body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,-apple-system,sa
   <button id="b15m" class="btn" onclick="setTF('15m')">15M</button>
   <button id="bSR" class="btn active" onclick="toggleSR()">S/R</button>
   <button id="bEma" class="btn active" onclick="toggleEma()">EMA 9</button>
-  <button class="btn" onclick="chart.timeScale().fitContent()">Centrar</button>
+  <button class="btn" onclick="centrarGrafico()">Centrar</button>
   <button id="bPause" class="btn active" onclick="toggleTG()">TG ON</button>
   <button class="btn" onclick="probarTG()">Probar TG</button>
 </div>
@@ -318,19 +317,27 @@ let verSR = true;
 let verEma = true;
 let lineaRes = null;
 let lineaSup = null;
+let chart = null;
+let candles = null;
+let ema = null;
 
-const chart = LightweightCharts.createChart(document.getElementById('chart-wrap'), {
-  layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
-  grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
-  timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#2a2e39' },
-  rightPriceScale: { borderColor: '#2a2e39' }
-});
-const candles = chart.addCandlestickSeries({
-  upColor: '#2ea043', downColor: '#f85149', borderUpColor: '#2ea043',
-  borderDownColor: '#f85149', wickUpColor: '#2ea043', wickDownColor: '#f85149'
-});
-const ema = chart.addLineSeries({ color: '#f39c12', lineWidth: 2 });
+if (window.LightweightCharts) {
+  chart = LightweightCharts.createChart(document.getElementById('chart-wrap'), {
+    layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
+    grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
+    timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#2a2e39' },
+    rightPriceScale: { borderColor: '#2a2e39' }
+  });
+  candles = chart.addCandlestickSeries({
+    upColor: '#2ea043', downColor: '#f85149', borderUpColor: '#2ea043',
+    borderDownColor: '#f85149', wickUpColor: '#2ea043', wickDownColor: '#f85149'
+  });
+  ema = chart.addLineSeries({ color: '#f39c12', lineWidth: 2 });
+}
 
+function centrarGrafico() {
+  if (chart) chart.timeScale().fitContent();
+}
 function setTF(n) {
   tf = n;
   document.getElementById('b1m').classList.toggle('active', n === '1m');
@@ -346,7 +353,7 @@ function toggleSR() {
 function toggleEma() {
   verEma = !verEma;
   document.getElementById('bEma').classList.toggle('active', verEma);
-  ema.applyOptions({ visible: verEma });
+  if (ema) ema.applyOptions({ visible: verEma });
 }
 async function toggleTG() {
   const r = await fetch('/api/toggle_tg');
@@ -371,14 +378,16 @@ async function actualizar() {
     card.className = 'senal-box ' + d.tipo;
     document.getElementById('senalTxt').innerText = d.senal + ' | ' + d.precio;
     document.getElementById('detalleTxt').innerText = d.detalle;
-    candles.setData(d.velas);
-    ema.setData(d.ema_serie);
-    candles.setMarkers(d.marcadores || []);
-    if (lineaRes) { candles.removePriceLine(lineaRes); lineaRes = null; }
-    if (lineaSup) { candles.removePriceLine(lineaSup); lineaSup = null; }
-    if (verSR) {
-      lineaRes = candles.createPriceLine({ price: d.res_5m, color: '#ff7b72', lineWidth: 1, lineStyle: 2, title: 'R 5M' });
-      lineaSup = candles.createPriceLine({ price: d.sup_5m, color: '#58a6ff', lineWidth: 1, lineStyle: 2, title: 'S 5M' });
+    if (candles && ema) {
+      candles.setData(d.velas);
+      ema.setData(d.ema_serie);
+      candles.setMarkers(d.marcadores || []);
+      if (lineaRes) { candles.removePriceLine(lineaRes); lineaRes = null; }
+      if (lineaSup) { candles.removePriceLine(lineaSup); lineaSup = null; }
+      if (verSR) {
+        lineaRes = candles.createPriceLine({ price: d.res_5m, color: '#ff7b72', lineWidth: 1, lineStyle: 2, title: 'R 5M' });
+        lineaSup = candles.createPriceLine({ price: d.sup_5m, color: '#58a6ff', lineWidth: 1, lineStyle: 2, title: 'S 5M' });
+      }
     }
     document.getElementById('avisos').innerHTML = (d.avisos || []).slice(0, 10).map(a =>
       `<div class="aviso ${a.direccion}"><strong>${a.titulo}</strong> (${a.hora})<br><span style="color:#c9d1d9; font-size:11px;">${a.subtitulo}</span></div>`
@@ -403,7 +412,7 @@ threading.Thread(target=vigia_autonomo_24_7, daemon=True).start()
 
 @app.route("/")
 def index():
-    return render_template_string(HTML_PANEL)
+    return render_template_string(HTML_PANEL, cdn_js=CDN_JS)
 
 @app.route("/api/datos")
 def api_datos():
