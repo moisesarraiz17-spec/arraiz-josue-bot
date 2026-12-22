@@ -336,7 +336,8 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21
         "techo_caja": techo_caja, "piso_caja": piso_caja,
         "t_inicio_caja": int(ventana_caja[0][0]) // 1000,
         "imbalance": imbalance, "res_sr": res_sr, "sup_sr": sup_sr,
-        "regimen": regimen, "acercamiento_msg": acercamiento_msg
+        "regimen": regimen, "acercamiento_msg": acercamiento_msg,
+        "consenso_up": f"{len(up_hits)}/5", "consenso_dn": f"{len(dn_hits)}/5"
     }
     return (
         s_up, " + ".join(up_hits), "CONFIABLE" if score_up >= 75 else "LIBRE", score_up,
@@ -384,11 +385,16 @@ def obtener_datos_binance(tf="5m"):
     en_ventana_15m = 30 <= restante_15_seg <= 895
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
     preaviso = f"5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
+    total_r = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
+    ef_r = round((ESTADO["wins_hoy"] / total_r) * 100, 1) if total_r > 0 else 0.0
+    racha_actual = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({ef_r}%)"
+
     if not ESTADO["pausa_manual"] and ESTADO["tipo_15m"] == "neutro" and en_ventana_15m and (s15_up or s15_dn):
         with LOCK_TG:
             if ESTADO["tipo_15m"] == "neutro" and not ESTADO["telegram_15m_enviado"]:
                 es_up15 = bool(s15_up)
                 dir15 = "UP" if es_up15 else "DOWN"
+                cons15 = meta15["consenso_up"] if es_up15 else meta15["consenso_dn"]
                 ESTADO["tipo_15m"] = "up" if es_up15 else "down"
                 ESTADO["calidad_15m"] = c15_up if es_up15 else c15_dn
                 ESTADO["score_15m"] = sc15_up if es_up15 else sc15_dn
@@ -400,20 +406,21 @@ def obtener_datos_binance(tf="5m"):
                     "position": "belowBar" if es_up15 else "aboveBar",
                     "color": "#ffffff",
                     "shape": "arrowUp" if es_up15 else "arrowDown",
-                    "text": f"15M {dir15} {ESTADO['score_15m']}%"
+                    "text": f"15M {dir15} {cons15}"
                 })
                 ESTADO["marcadores_15m"] = ESTADO["marcadores_15m"][-25:]
                 msg_15 = (
                     f"⚪🚀 ENTRADA 15M ({ESTADO['calidad_15m']}) • {dir15} 🚀⚪\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💎 Puntaje: {ESTADO['score_15m']}/100 | ADX 15M: {adx_15m} | RSI7: {rsi7_15m}\n"
+                    f"🤝 Acuerdo: {cons15} sistemas | 💎 Puntaje: {ESTADO['score_15m']}/100\n"
                     f"🧩 Motores: {ESTADO['modo_15m']}\n🎯 Entrada: {ESTADO['entrada_15m']}\n"
-                    f"✅ Conf: {meta15['techo_caja']} | 🛑 Inval: {meta15['piso_caja']}"
+                    f"✅ Conf: {meta15['techo_caja']} | 🛑 Inval: {meta15['piso_caja']}\n"
+                    f"📊 Racha hoy: {racha_actual}"
                 )
                 registrar_aviso(
-                    f"Señal 15M {ESTADO['calidad_15m']}", "up" if es_up15 else "down",
-                    f"15M • {dir15} @ {ESTADO['entrada_15m']} ({ESTADO['score_15m']}/100)",
-                    f"{ESTADO['modo_15m']} | ADX {adx_15m}", msg_tg=msg_15, clave_unica=f"entrada15_{open_15_ms}"
+                    f"Señal 15M ({cons15})", "up" if es_up15 else "down",
+                    f"15M • {dir15} @ {ESTADO['entrada_15m']} ({cons15})",
+                    f"{ESTADO['modo_15m']} | Racha: {racha_actual}", msg_tg=msg_15, clave_unica=f"entrada15_{open_15_ms}"
                 )
 
     if ESTADO["pausa_manual"]:
@@ -427,7 +434,7 @@ def obtener_datos_binance(tf="5m"):
                 if not ESTADO["radar_enviado"] and ESTADO["tipo"] == "neutro":
                     ESTADO["radar_enviado"] = True
                     ESTADO["ultimo_radar_ts"] = ahora_seg
-                    msg_prox = f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}"
+                    msg_prox = f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}\n📊 Racha hoy: {racha_actual}"
                     registrar_aviso(f"Proximidad {tf_prox}", "neutro", f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨", aviso_prox, msg_tg=msg_prox, clave_unica=f"prox_{open_time_ms}")
         if en_ventana_5m and (s_up or s_dn):
             with LOCK_TG:
@@ -436,11 +443,12 @@ def obtener_datos_binance(tf="5m"):
                     modo = m_up if es_up else m_dn
                     calidad = c_up if es_up else c_dn
                     score = sc_up if es_up else sc_dn
+                    cons5 = meta["consenso_up"] if es_up else meta["consenso_dn"]
                     dir_txt = "UP" if es_up else "DOWN"
                     ESTADO["tipo"] = "up" if es_up else "down"
                     ESTADO["calidad"], ESTADO["score"], ESTADO["modo"] = calidad, score, modo
                     ESTADO["entrada"] = round(close_5m, 2)
-                    ESTADO["senal"] = f"5M {dir_txt} • {calidad} ({score}/100)"
+                    ESTADO["senal"] = f"5M {dir_txt} • {cons5} ({score}/100)"
                     ESTADO["detalle"] = f"{modo} | Delta {delta_actual} | ADX {adx_actual}"
                     ESTADO["telegram_enviado"] = True
                     ESTADO["marcadores"].append({
@@ -448,23 +456,24 @@ def obtener_datos_binance(tf="5m"):
                         "position": "belowBar" if es_up else "aboveBar",
                         "color": "#ffffff",
                         "shape": "arrowUp" if es_up else "arrowDown",
-                        "text": f"5M {dir_txt} {score}%"
+                        "text": f"5M {dir_txt} {cons5}"
                     })
                     ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
                     info_libro = f"Bids: {meta['imbalance']}%" if es_up else f"Asks: {round(100 - meta['imbalance'], 1)}%"
                     encabezado = f"🟢🟢 ENTRADA 5M {calidad} • {dir_txt} 🟢🟢" if es_up else f"🔴🔴 ENTRADA 5M {calidad} • {dir_txt} 🔴🔴"
                     msg_entrada = (
                         f"{encabezado}\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                        f"💎 Puntaje: {score}/100\n"
+                        f"🤝 Acuerdo: {cons5} sistemas | 💎 Puntaje: {score}/100\n"
                         f"🧭 Régimen: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual})\n"
                         f"🧩 Motores: {modo}\n🎯 Entrada: {ESTADO['entrada']}\n"
                         f"✅ Conf: {meta['techo_caja']} | 🛑 Inval: {meta['piso_caja']}\n"
-                        f"📊 Flujo: Delta {delta_actual} BTC | {info_libro} | 15M: {dir_15m}"
+                        f"📊 Flujo: Delta {delta_actual} BTC | {info_libro} | 15M: {dir_15m}\n"
+                        f"🏆 Racha hoy: {racha_actual}"
                     )
                     registrar_aviso(
-                        f"Señal 5M {calidad}", "up" if es_up else "down",
-                        f"5M • {dir_txt} @ {ESTADO['entrada']} ({score}/100)",
-                        f"{modo} | ADX {adx_actual} | RSI7 {rsi7_actual}",
+                        f"Señal 5M ({cons5})", "up" if es_up else "down",
+                        f"5M • {dir_txt} @ {ESTADO['entrada']} ({cons5})",
+                        f"{modo} | Racha: {racha_actual}",
                         msg_tg=msg_entrada, clave_unica=f"entrada_{open_time_ms}"
                     )
         else:
