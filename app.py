@@ -210,17 +210,19 @@ def cerrar_operacion_tf(etiqueta_tf, tipo_dir, precio_entrada, cierre_vela, modo
     if gano:
         ESTADO["wins_hoy"] += 1
         ESTADO["loss_seguidos"] = 0
-        res_txt, icono_res = f"PROFIT (+{dif_pts} USD)", "🏁💰"
+        encabezado_res = f"✅🟢💰 PROFIT CONFIRMADO ({etiqueta_tf}: +{dif_pts} USD) 💰🟢✅"
+        res_corto = f"PROFIT (+{dif_pts} USD)"
     else:
         ESTADO["loss_hoy"] += 1
         ESTADO["loss_seguidos"] += 1
-        res_txt, icono_res = f"LOSS (-{dif_pts} USD)", "🏁🛑"
+        encabezado_res = f"❌🔴🛑 LOSS CONFIRMADO ({etiqueta_tf}: -{dif_pts} USD) 🛑🔴❌"
+        res_corto = f"LOSS (-{dif_pts} USD)"
     guardar_racha_disco(ESTADO["wins_hoy"], ESTADO["loss_hoy"])
     total_ops = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
     efectividad = round((ESTADO["wins_hoy"] / total_ops) * 100, 1) if total_ops > 0 else 0.0
     racha_str = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({efectividad}%)"
     msg_cierre = (
-        f"{icono_res} RESULTADO VELA {etiqueta_tf}: {res_txt}\n"
+        f"{encabezado_res}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📌 Entrada: {precio_entrada} ➡️ Cierre: {cierre_vela}\n"
         f"🧩 Motor: {modo} ({calidad} • {score}/100)\n"
@@ -228,7 +230,7 @@ def cerrar_operacion_tf(etiqueta_tf, tipo_dir, precio_entrada, cierre_vela, modo
     )
     registrar_aviso(
         f"Cierre {etiqueta_tf}", "up" if gano else "down",
-        f"RESULTADO {etiqueta_tf}: {res_txt}",
+        f"{'✅🟢💰' if gano else '❌🔴🛑'} {etiqueta_tf}: {res_corto}",
         f"Entrada: {precio_entrada} -> Cierre: {cierre_vela} | Racha: {racha_str}",
         msg_tg=msg_cierre, clave_unica=f"cierre_{etiqueta_tf}_{vela_id_cerrada}"
     )
@@ -524,13 +526,14 @@ def obtener_datos_binance(tf="5m"):
         preaviso = "⚠️ Rango muerto. Motores en espera."
     elif ESTADO["tipo"] == "neutro":
         aviso_prox = meta["acercamiento_msg"] or meta15["acercamiento_msg"]
+        tf_prox = "5M" if meta["acercamiento_msg"] else "15M"
         if ESTADO["radar_activo"] and (ahora_seg - ESTADO["ultimo_radar_ts"]) >= 1500 and aviso_prox and restante_seg >= 150 and not ESTADO["radar_enviado"] and not (s_up or s_dn):
             with LOCK_TG:
                 if not ESTADO["radar_enviado"] and ESTADO["tipo"] == "neutro":
                     ESTADO["radar_enviado"] = True
                     ESTADO["ultimo_radar_ts"] = ahora_seg
-                    msg_prox = f"🔭👀 SE ACERCA OPERACIÓN 👀🔭\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}"
-                    registrar_aviso("Proximidad 5M / 15M", "neutro", "🔭 SE ACERCA OPERACIÓN", aviso_prox, msg_tg=msg_prox, clave_unica=f"prox_{open_time_ms}")
+                    msg_prox = f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}"
+                    registrar_aviso(f"Proximidad {tf_prox}", "neutro", f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨", aviso_prox, msg_tg=msg_prox, clave_unica=f"prox_{open_time_ms}")
         if en_ventana_optima and meta["sobreextendido"]:
             ESTADO["senal"] = "🚫 VELA SOBREEXTENDIDA (NO PERSEGUIR)"
             ESTADO["detalle"] = f"Alejado >95 USD de EMA 9 ({ema9_actual}). Escudo anti-mecha."
@@ -616,9 +619,8 @@ def obtener_datos_binance(tf="5m"):
 
     emas9_tf, emas21_tf, emas50_tf = calcular_ema(cierres_tf, 9), calcular_ema(cierres_tf, 21), calcular_ema(cierres_tf, 50)
     meta_vis = meta15 if es_15 else meta
-    proy_tipo = ESTADO["tipo_15m"] if es_15 else ESTADO["tipo"]
-    proy_precio = ESTADO["entrada_15m"] if es_15 else ESTADO["entrada"]
-    proy_time = ESTADO["entrada_15m_time"] if es_15 else ESTADO["entrada_time"]
+    ent_tipo = ESTADO["tipo_15m"] if es_15 else ESTADO["tipo"]
+    ent_precio = ESTADO["entrada_15m"] if es_15 else ESTADO["entrada"]
     return {
         "precio": round(close_5m, 2), "open_5m": round(open_5m, 2), "reloj": reloj_str,
         "en_ventana": en_ventana_optima, "delta": delta_actual, "imbalance": meta["imbalance"],
@@ -627,7 +629,7 @@ def obtener_datos_binance(tf="5m"):
         "res_sr": meta_vis["res_sr"], "sup_sr": meta_vis["sup_sr"],
         "senal": ESTADO["senal"], "tipo": ESTADO["tipo"], "calidad": ESTADO["calidad"],
         "confirmacion": ESTADO["confirmacion"], "invalidacion": ESTADO["invalidacion"], "entrada": ESTADO["entrada"],
-        "proyector": {"activo": proy_tipo in ("up", "down") and proy_precio is not None, "tipo": proy_tipo, "precio": proy_precio, "time": proy_time, "tf": "15M" if es_15 else "5M"},
+        "linea_entrada": ent_precio if ent_tipo in ("up", "down") else None,
         "detalle": ESTADO["detalle"], "preaviso": preaviso, "avisos": ESTADO["avisos"], "velas": velas,
         "ema9_serie": [{"time": velas[i]["time"], "value": round(emas9_tf[i], 2)} for i in range(len(velas))],
         "ema21_serie": [{"time": velas[i]["time"], "value": round(emas21_tf[i], 2)} for i in range(len(velas))],
@@ -714,8 +716,8 @@ function dibujarLineas(d) {
     if (d.confirmacion) lineasPrecio.push(candleSeries.createPriceLine({ price: d.confirmacion, color: '#e3b341', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Confirmación' }));
     if (d.invalidacion) lineasPrecio.push(candleSeries.createPriceLine({ price: d.invalidacion, color: '#ff7b72', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Invalidación' }));
   }
-  if (d.proyector && d.proyector.activo && d.proyector.precio) {
-    lineasPrecio.push(candleSeries.createPriceLine({ price: d.proyector.precio, color: '#ffffff', lineWidth: 2, lineStyle: 0, axisLabelVisible: true, title: 'PROYECTOR ' + d.proyector.tf }));
+  if (d.linea_entrada) {
+    lineasPrecio.push(candleSeries.createPriceLine({ price: d.linea_entrada, color: '#ffffff', lineWidth: 1, lineStyle: 0, axisLabelVisible: true, title: '' }));
   }
 }"""
 
@@ -759,21 +761,17 @@ HTML_PANEL_OVERLAYS = """
 <style>
   #caja-estructural-box { position:absolute; display:none; pointer-events:none; border:1.5px dashed #F1C40F; background:rgba(241,196,15,0.08); box-sizing:border-box; z-index:12; border-radius:3px; }
   #sr-overlay-layer { position:absolute; inset:0; pointer-events:none; z-index:11; overflow:hidden; }
-  #proyector-beam { position:absolute; display:none; pointer-events:none; z-index:14; border-left:2.5px solid #ffffff; box-shadow:0 0 18px rgba(255,255,255,0.55); }
-  #proyector-badge { position:absolute; left:6px; top:4px; background:#ffffff; color:#0b0e14; font-size:9px; font-weight:900; padding:2px 6px; border-radius:3px; letter-spacing:0.4px; }
-  .sr-ray { position:absolute; height:0; border-top:1.5px dashed; opacity:0.85; }
-  .sr-ray span { position:absolute; right:4px; top:-13px; font-size:9px; font-weight:700; padding:0 3px; border-radius:2px; background:rgba(19,23,34,0.85); }
+  .sr-line { position:absolute; height:1px; opacity:0.9; }
+  .sr-pill { position:absolute; right:6px; top:-9px; font-size:9px; font-weight:700; letter-spacing:0.3px; padding:1px 6px; border-radius:999px; background:rgba(11,14,20,0.92); border:1px solid currentColor; white-space:nowrap; }
 </style>
 <script>
 (function() {
   const wrap = document.getElementById('chart-wrap'); if (!wrap) return;
   const box = document.createElement('div'); box.id = 'caja-estructural-box'; wrap.appendChild(box);
   const srLayer = document.createElement('div'); srLayer.id = 'sr-overlay-layer'; wrap.appendChild(srLayer);
-  const beam = document.createElement('div'); beam.id = 'proyector-beam';
-  beam.innerHTML = '<span id="proyector-badge">PROYECTOR</span>'; wrap.appendChild(beam);
   let ultDatos = null;
   function renderOverlays() {
-    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) { box.style.display = 'none'; beam.style.display = 'none'; srLayer.innerHTML = ''; return; }
+    if (!ultDatos || !ultDatos.velas || ultDatos.velas.length < 18) { box.style.display = 'none'; srLayer.innerHTML = ''; return; }
     if (mostrarNiveles) {
       const vIni = ultDatos.velas[ultDatos.velas.length - 18], vFin = ultDatos.velas[ultDatos.velas.length - 1];
       const y1 = candleSeries.priceToCoordinate(ultDatos.techo_caja), y2 = candleSeries.priceToCoordinate(ultDatos.piso_caja);
@@ -783,33 +781,26 @@ HTML_PANEL_OVERLAYS = """
         box.style.top = Math.min(y1, y2) + 'px'; box.style.height = Math.max(10, Math.abs(y2 - y1)) + 'px';
       } else box.style.display = 'none';
     } else box.style.display = 'none';
-    const p = ultDatos.proyector;
-    if (p && p.activo && p.precio && p.time) {
-      const xp = chart.timeScale().timeToCoordinate(p.time), yp = candleSeries.priceToCoordinate(p.precio);
-      if (xp !== null && yp !== null) {
-        const esUp = p.tipo === 'up', alto = 96;
-        beam.style.display = 'block'; beam.style.left = Math.max(0, xp) + 'px';
-        beam.style.width = Math.max(55, wrap.clientWidth - Math.max(0, xp)) + 'px';
-        beam.style.top = Math.max(0, esUp ? yp - alto : yp) + 'px'; beam.style.height = alto + 'px';
-        beam.style.background = 'linear-gradient(90deg, rgba(255,255,255,0.38) 0%, rgba(255,255,255,0.06) 100%)';
-        beam.style.clipPath = esUp ? 'polygon(0 100%, 100% 0, 100% 100%)' : 'polygon(0 0, 100% 0, 100% 100%)';
-        document.getElementById('proyector-badge').innerText = `PROYECTOR ${p.tf} ${p.tipo.toUpperCase()} @ ${p.precio}`;
-      } else beam.style.display = 'none';
-    } else beam.style.display = 'none';
     srLayer.innerHTML = '';
     if (mostrarSR && (tfActual === '5m' || tfActual === '15m')) {
       const vFin = ultDatos.velas[ultDatos.velas.length - 1], xFin = chart.timeScale().timeToCoordinate(vFin.time);
-      const xMax = xFin !== null ? xFin + 35 : wrap.clientWidth;
-      const pintar = (arr, col, lbl) => (arr || []).forEach(it => {
+      const xMax = xFin !== null ? xFin + 42 : wrap.clientWidth;
+      const usadasY = [];
+      const pintar = (arr, col, rgb, lbl) => (arr || []).forEach(it => {
         const y = candleSeries.priceToCoordinate(it.precio), x0 = chart.timeScale().timeToCoordinate(it.time);
-        if (y !== null && x0 !== null && xMax > x0) {
-          const ray = document.createElement('div'); ray.className = 'sr-ray';
-          ray.style.top = y + 'px'; ray.style.left = Math.max(0, x0) + 'px';
-          ray.style.width = Math.max(15, xMax - Math.max(0, x0)) + 'px'; ray.style.borderColor = col;
-          ray.innerHTML = `<span style="color:${col};">${lbl} ${it.precio}</span>`; srLayer.appendChild(ray);
+        if (y !== null && x0 !== null && xMax > x0 && !usadasY.some(u => Math.abs(u - y) < 16)) {
+          usadasY.push(y);
+          const xIni = Math.max(0, x0);
+          const line = document.createElement('div'); line.className = 'sr-line';
+          line.style.top = Math.round(y) + 'px'; line.style.left = xIni + 'px';
+          line.style.width = Math.max(24, xMax - xIni) + 'px';
+          line.style.background = `linear-gradient(90deg, rgba(${rgb},0.18) 0%, rgba(${rgb},0.85) 100%)`;
+          line.innerHTML = `<span class="sr-pill" style="color:${col};">${lbl} ${it.precio}</span>`;
+          srLayer.appendChild(line);
         }
       });
-      pintar(ultDatos.res_sr, '#38bdf8', 'R'); pintar(ultDatos.sup_sr, '#2dd4bf', 'S');
+      pintar(ultDatos.res_sr, '#38bdf8', '56,189,248', 'R');
+      pintar(ultDatos.sup_sr, '#2dd4bf', '45,212,191', 'S');
     }
   }
   const origDibujar = dibujarLineas;
@@ -847,7 +838,7 @@ def escuchar_comandos_telegram():
                         enviar_tg_directo("🔕 AVISOS DE PROXIMIDAD SILENCIADOS.\nSolo recibirás entradas y cierres.")
                     elif texto == "/radar on":
                         ESTADO["radar_activo"] = True
-                        enviar_tg_directo("🔭 AVISOS DE PROXIMIDAD 5M / 15M ACTIVADOS.")
+                        enviar_tg_directo("🚨🟡 AVISOS DE PROXIMIDAD 5M / 15M ACTIVADOS 🟡🚨")
                     elif texto == "/estado":
                         verificar_reset_diario()
                         total = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
@@ -866,6 +857,7 @@ def escuchar_comandos_telegram():
         except Exception:
             time.sleep(5)
         time.sleep(1)
+
 def vigia_autonomo_24_7():
     while True:
         try:
