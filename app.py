@@ -63,8 +63,8 @@ ESTADO = {
     "calidad": "",
     "score": 0,
     "regimen": "ANALIZANDO",
-    "senal": "VIGILANDO 5 MOTORES (5M + 15M)",
-    "detalle": "Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 libres",
+    "senal": "VIGILANDO 6 MOTORES (5M + 15M)",
+    "detalle": "Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 + S/R Previa",
     "confirmacion": None,
     "invalidacion": None,
     "entrada": None,
@@ -295,23 +295,26 @@ def detectar_sr_fractales(r_klines):
                 soportes.append({"precio": round(l, 2), "time": t_sec})
     return resistencias[-4:], soportes[-4:]
 
-def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21_15m, adx, rsi7, rsi7_prev, etiqueta_tf="5M"):
+def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_ref_mayor, adx, rsi7, rsi7_prev, etiqueta_tf="5M"):
     v_actual, v_prev = r_klines[-1], r_klines[-2]
     open_v, high_v, low_v, close_v = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
-    high_prev, low_prev = float(v_prev[2]), float(v_prev[3])
+    open_prev, high_prev, low_prev, close_prev = float(v_prev[1]), float(v_prev[2]), float(v_prev[3]), float(v_prev[4])
     ema9, ema21 = round(ema9_s[-1], 2), round(ema21_s[-1], 2)
+    escala = 2.0 if etiqueta_tf == "15M" else 1.0
+    tol_sr = 45.0 * escala
+    tol_rup = 3.0 * escala
 
     res_sr, sup_sr = detectar_sr_fractales(r_klines)
-    cerca_sup = any(abs(low_v - s["precio"]) <= 45.0 or abs(low_prev - s["precio"]) <= 45.0 for s in sup_sr)
-    cerca_res = any(abs(high_v - r["precio"]) <= 45.0 or abs(high_prev - r["precio"]) <= 45.0 for r in res_sr)
-    rompio_res = any(open_v <= r["precio"] and close_v > r["precio"] + 3.0 for r in res_sr)
-    rompio_sup = any(open_v >= s["precio"] and close_v < s["precio"] - 3.0 for s in sup_sr)
+    cerca_sup = any(abs(low_v - s["precio"]) <= tol_sr or abs(low_prev - s["precio"]) <= tol_sr for s in sup_sr)
+    cerca_res = any(abs(high_v - r["precio"]) <= tol_sr or abs(high_prev - r["precio"]) <= tol_sr for r in res_sr)
+    rompio_res = any(open_v <= r["precio"] and close_v > r["precio"] + tol_rup for r in res_sr)
+    rompio_sup = any(open_v >= s["precio"] and close_v < s["precio"] - tol_rup for s in sup_sr)
     ventana_caja = r_klines[-19:-1]
     techo_caja = round(max(float(x[2]) for x in ventana_caja), 2)
     piso_caja = round(min(float(x[3]) for x in ventana_caja), 2)
     amplitud = round(techo_caja - piso_caja, 2)
-    zona_techo = techo_caja - max(32.0, amplitud * 0.22)
-    zona_piso = piso_caja + max(32.0, amplitud * 0.22)
+    zona_techo = techo_caja - max(32.0 * escala, amplitud * 0.22)
+    zona_piso = piso_caja + max(32.0 * escala, amplitud * 0.22)
 
     bids_vol = sum(float(b[1]) for b in depth.get("bids", list()))
     asks_vol = sum(float(a[1]) for a in depth.get("asks", list()))
@@ -320,13 +323,13 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21
     regimen = "TENDENCIA" if adx >= 22.0 else "RANGO / LATERAL"
 
     up_hits, dn_hits = list(), list()
-    if (close_v > techo_caja + 3.0 or rompio_res) and close_v > open_v:
+    if (close_v > techo_caja + tol_rup or rompio_res) and close_v > open_v:
         up_hits.append("M1 Ruptura")
-    if (close_v < piso_caja - 3.0 or rompio_sup) and close_v < open_v:
+    if (close_v < piso_caja - tol_rup or rompio_sup) and close_v < open_v:
         dn_hits.append("M1 Ruptura")
-    if close_v > ema9 and ema9 >= ema21 and (low_v <= ema9 + 30.0 or low_prev <= ema21 + 22.0) and close_v > open_v:
+    if close_v > ema9 and ema9 >= ema21 and (low_v <= ema9 + 30.0 * escala or low_prev <= ema21 + 22.0 * escala) and close_v > open_v:
         up_hits.append("M2 Pullback")
-    if close_v < ema9 and ema9 <= ema21 and (high_v >= ema9 - 30.0 or high_prev >= ema21 - 22.0) and close_v < open_v:
+    if close_v < ema9 and ema9 <= ema21 and (high_v >= ema9 - 30.0 * escala or high_prev >= ema21 - 22.0 * escala) and close_v < open_v:
         dn_hits.append("M2 Pullback")
     if (low_v <= zona_piso or cerca_sup) and close_v > open_v and rsi7 <= 68.0:
         up_hits.append("M3 Rango")
@@ -335,24 +338,38 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21
     rango_v = max(0.0, high_v - low_v)
     mecha_inf = min(open_v, close_v) - low_v
     mecha_sup = high_v - max(open_v, close_v)
-    if rango_v >= 8.0 and mecha_inf >= rango_v * 0.45 and mecha_sup <= rango_v * 0.30 and close_v > open_v:
+    if rango_v >= 8.0 * escala and mecha_inf >= rango_v * 0.45 and mecha_sup <= rango_v * 0.30 and close_v > open_v:
         up_hits.append("M4 Rechazo Mecha")
-    if rango_v >= 8.0 and mecha_sup >= rango_v * 0.45 and mecha_inf <= rango_v * 0.30 and close_v < open_v:
+    if rango_v >= 8.0 * escala and mecha_sup >= rango_v * 0.45 and mecha_inf <= rango_v * 0.30 and close_v < open_v:
         dn_hits.append("M4 Rechazo Mecha")
     if rsi7_prev <= 34.0 and rsi7 > rsi7_prev and close_v > open_v:
         up_hits.append("M5 Giro RSI7")
     if rsi7_prev >= 66.0 and rsi7 < rsi7_prev and close_v < open_v:
         dn_hits.append("M5 Giro RSI7")
+    rebote_sup_prev = any(
+        (low_prev <= s["precio"] + tol_sr and low_prev >= s["precio"] - tol_sr * 1.5)
+        and close_prev > open_prev and close_prev > s["precio"]
+        for s in sup_sr
+    )
+    rebote_res_prev = any(
+        (high_prev >= r["precio"] - tol_sr and high_prev <= r["precio"] + tol_sr * 1.5)
+        and close_prev < open_prev and close_prev < r["precio"]
+        for r in res_sr
+    )
+    if rebote_sup_prev:
+        up_hits.append("M6 S/R Vela Previa")
+    if rebote_res_prev:
+        dn_hits.append("M6 S/R Vela Previa")
 
-    score_up = min(100, 45 + len(up_hits) * 15 + (10 if close_v > ema21_15m else 0) + (10 if delta_actual > 0.5 else 0) + (5 if imbalance >= 48.0 else 0))
-    score_dn = min(100, 45 + len(dn_hits) * 15 + (10 if close_v < ema21_15m else 0) + (10 if delta_actual < -0.5 else 0) + (5 if asks_pct >= 48.0 else 0))
+    score_up = min(100, 45 + len(up_hits) * 15 + (10 if close_v > ema_ref_mayor else 0) + (10 if delta_actual > 0.5 else 0) + (5 if imbalance >= 48.0 else 0))
+    score_dn = min(100, 45 + len(dn_hits) * 15 + (10 if close_v < ema_ref_mayor else 0) + (10 if delta_actual < -0.5 else 0) + (5 if asks_pct >= 48.0 else 0))
     s_up = len(up_hits) > 0 and (len(up_hits) > len(dn_hits) or (len(up_hits) == len(dn_hits) and delta_actual >= 0))
     s_dn = len(dn_hits) > 0 and not s_up
 
     acercamiento_msg = ""
-    if high_v >= zona_techo and close_v <= techo_caja + 10.0:
+    if high_v >= zona_techo and close_v <= techo_caja + 10.0 * escala:
         acercamiento_msg = f"Se acerca operación en {etiqueta_tf} cerca de {techo_caja} | Precio: {round(close_v, 2)}"
-    elif low_v <= zona_piso and close_v >= piso_caja - 10.0:
+    elif low_v <= zona_piso and close_v >= piso_caja - 10.0 * escala:
         acercamiento_msg = f"Se acerca operación en {etiqueta_tf} cerca de {piso_caja} | Precio: {round(close_v, 2)}"
 
     meta = {
@@ -360,7 +377,8 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21
         "t_inicio_caja": int(ventana_caja[0][0]) // 1000,
         "imbalance": imbalance, "res_sr": res_sr, "sup_sr": sup_sr,
         "regimen": regimen, "acercamiento_msg": acercamiento_msg,
-        "consenso_up": f"{len(up_hits)}/5", "consenso_dn": f"{len(dn_hits)}/5"
+        "consenso_up": f"{len(up_hits)}/6", "consenso_dn": f"{len(dn_hits)}/6",
+        "num_up": len(up_hits), "num_dn": len(dn_hits)
     }
     return (
         s_up, " + ".join(up_hits), "CONFIABLE" if score_up >= 75 else "LIBRE", score_up,
@@ -394,17 +412,18 @@ def obtener_datos_binance(tf="5m"):
     cierres_15m = [float(x[4]) for x in r15]
     ema9_15s, ema21_15s = calcular_ema(cierres_15m, 9), calcular_ema(cierres_15m, 21)
     ema21_15m = round(ema21_15s[-1], 2)
+    ema50_15m = round(calcular_ema(cierres_15m, 50)[-1], 2)
     rsi7_15m, rsi7_15_prev = calcular_rsi(cierres_15m, 7), calcular_rsi(cierres_15m[:-1], 7)
     adx_15m = calcular_adx(r15, 14)
     s_up, m_up, c_up, sc_up, s_dn, m_dn, c_dn, sc_dn, meta = evaluar_motores_libres(
         r5, depth, delta_actual, ema9_5s, ema21_5s, ema21_15m, adx_actual, rsi7_actual, rsi7_prev, "5M"
     )
     s15_up, m15_up, c15_up, sc15_up, s15_dn, m15_dn, c15_dn, sc15_dn, meta15 = evaluar_motores_libres(
-        r15, depth, delta_15m, ema9_15s, ema21_15s, ema21_15m, adx_15m, rsi7_15m, rsi7_15_prev, "15M"
+        r15, depth, delta_15m, ema9_15s, ema21_15s, ema50_15m, adx_15m, rsi7_15m, rsi7_15_prev, "15M"
     )
     ESTADO["confirmacion"], ESTADO["invalidacion"], ESTADO["regimen"] = meta["techo_caja"], meta["piso_caja"], meta["regimen"]
-    en_ventana_5m = 20 <= restante_seg <= 295
-    en_ventana_15m = 30 <= restante_15_seg <= 895
+    en_ventana_5m = 20 <= restante_seg <= 300
+    en_ventana_15m = 180 <= restante_15_seg <= 660
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
     preaviso = f"5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
     racha_5m = texto_racha_tf("5M")
@@ -465,6 +484,7 @@ def obtener_datos_binance(tf="5m"):
                     calidad = c_up if es_up else c_dn
                     score = sc_up if es_up else sc_dn
                     cons5 = meta["consenso_up"] if es_up else meta["consenso_dn"]
+                    num5 = meta["num_up"] if es_up else meta["num_dn"]
                     dir_txt = "UP" if es_up else "DOWN"
                     ESTADO["tipo"] = "up" if es_up else "down"
                     ESTADO["calidad"], ESTADO["score"], ESTADO["modo"] = calidad, score, modo
@@ -497,8 +517,22 @@ def obtener_datos_binance(tf="5m"):
                         f"{modo} | Racha 5M: {racha_5m}",
                         msg_tg=msg_entrada, clave_unica=f"entrada_{open_time_ms}"
                     )
+                    if num5 >= 3 and score >= 85:
+                        msg_vip = (
+                            f"👑💎 SUPER SOÑADORA • 5M {dir_txt} 💎👑\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                            f"🤝 Acuerdo: {cons5} sistemas | 🎯 Puntaje: {score}/100\n"
+                            f"🧩 Motores: {modo}\n🎯 Entrada: {ESTADO['entrada']}\n"
+                            f"📊 Flujo: Delta {delta_actual} BTC | {info_libro} | 15M: {dir_15m}\n"
+                            f"🏆 Racha 5M hoy: {racha_5m}"
+                        )
+                        registrar_aviso(
+                            f"SUPER SOÑADORA ({cons5})", "up" if es_up else "down",
+                            f"👑 SUPER SOÑADORA • 5M {dir_txt} @ {ESTADO['entrada']}",
+                            f"{modo} | Puntaje {score}/100",
+                            msg_tg=msg_vip, clave_unica=f"vip_5M_{open_time_ms}"
+                        )
         else:
-            ESTADO["senal"] = "VIGILANDO 5 MOTORES (5M + 15M)"
+            ESTADO["senal"] = "VIGILANDO 6 MOTORES (5M + 15M)"
             ESTADO["detalle"] = f"Conf: {meta['techo_caja']} | Inval: {meta['piso_caja']} | ADX: {adx_actual}"
     es_15 = (tf == "15m")
     serie_raw = r15 if es_15 else (r1 if tf == "1m" else r5)
@@ -736,7 +770,7 @@ def escuchar_comandos_telegram():
                         enviar_tg_directo("⏸️ BOT PAUSADO MANUALMENTE.\nEnvía /activar cuando quieras volver.")
                     elif texto == "/activar":
                         ESTADO["pausa_manual"] = False
-                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\n5 Motores libres en 5M y 15M.")
+                        enviar_tg_directo("▶️ BOT REACTIVADO Y VIGILANDO.\n6 Motores libres en 5M y 15M.")
                     elif texto == "/radar off":
                         ESTADO["radar_activo"] = False
                         enviar_tg_directo("🔕 AVISOS DE PROXIMIDAD SILENCIADOS.\nSolo recibirás entradas y cierres.")
@@ -790,7 +824,6 @@ def api_datos():
         return jsonify(obtener_datos_binance(request.args.get("tf", "5m")))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
 @app.route("/api/test_tg")
 @requires_auth
 def api_test_tg():
@@ -798,7 +831,7 @@ def api_test_tg():
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
     msg_prueba = (
         f"🟢🟢 MOTOR SISTEMÁTICO ACTIVO ✅ 🟢🟢\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7\n"
+        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 + S/R Previa\n"
         f"🎯 Puntaje objetivo: 0 a 100 pts (Confiable >= 75)\n"
         f"⏱️ Uptime actual: {formato_uptime()}\n"
         f"📲 Comandos: /estado | /pausa | /activar | /radar off | /radar on"
