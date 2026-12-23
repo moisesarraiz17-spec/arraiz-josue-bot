@@ -31,19 +31,29 @@ def cargar_racha_disco():
             with open(RACHA_FILE, "r") as f:
                 data = json.load(f)
             if data.get("fecha") == hoy:
-                return int(data.get("wins", 0)), int(data.get("loss", 0))
+                return (
+                    int(data.get("wins_5m", 0)),
+                    int(data.get("loss_5m", 0)),
+                    int(data.get("wins_15m", 0)),
+                    int(data.get("loss_15m", 0)),
+                )
     except Exception:
         pass
-    return 0, 0
+    return 0, 0, 0, 0
 
-def guardar_racha_disco(wins, loss):
+def guardar_racha_disco(w5, l5, w15, l15):
     try:
         with open(RACHA_FILE, "w") as f:
-            json.dump({"fecha": fecha_ve(), "wins": wins, "loss": loss}, f)
+            json.dump({
+                "fecha": fecha_ve(),
+                "wins_5m": w5,
+                "loss_5m": l5,
+                "wins_15m": w15,
+                "loss_15m": l15,
+            }, f)
     except Exception:
         pass
-
-W_INIT, L_INIT = cargar_racha_disco()
+W5_INIT, L5_INIT, W15_INIT, L15_INIT = cargar_racha_disco()
 ESTADO = {
     "fecha_racha": fecha_ve(),
     "vela_id": None,
@@ -54,7 +64,7 @@ ESTADO = {
     "score": 0,
     "regimen": "ANALIZANDO",
     "senal": "VIGILANDO 5 MOTORES (5M + 15M)",
-    "detalle": "Ruptura + Pullback + Rango + Cruce EMA + Giro RSI7 libres",
+    "detalle": "Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 libres",
     "confirmacion": None,
     "invalidacion": None,
     "entrada": None,
@@ -69,12 +79,23 @@ ESTADO = {
     "ultimo_radar_ts": 0,
     "radar_activo": True,
     "pausa_manual": False,
-    "wins_hoy": W_INIT,
-    "loss_hoy": L_INIT,
+    "wins_5m": W5_INIT,
+    "loss_5m": L5_INIT,
+    "wins_15m": W15_INIT,
+    "loss_15m": L15_INIT,
     "avisos": list(),
     "marcadores": list(),
-    "marcadores_15m": list()
+    "marcadores_15m": list(),
 }
+
+def texto_racha_tf(etiqueta_tf):
+    if etiqueta_tf == "15M":
+        w, l = ESTADO["wins_15m"], ESTADO["loss_15m"]
+    else:
+        w, l = ESTADO["wins_5m"], ESTADO["loss_5m"]
+    total = w + l
+    ef = round((w / total) * 100, 1) if total > 0 else 0.0
+    return f"{w}W y {l}L ({ef}%)"
 def check_auth(username, password):
     return username == WEB_USER and password == WEB_PASS
 
@@ -101,10 +122,11 @@ def verificar_reset_diario():
     hoy = fecha_ve()
     if ESTADO["fecha_racha"] != hoy:
         ESTADO["fecha_racha"] = hoy
-        ESTADO["wins_hoy"] = 0
-        ESTADO["loss_hoy"] = 0
-        guardar_racha_disco(0, 0)
-
+        ESTADO["wins_5m"] = 0
+        ESTADO["loss_5m"] = 0
+        ESTADO["wins_15m"] = 0
+        ESTADO["loss_15m"] = 0
+        guardar_racha_disco(0, 0, 0, 0)
 def ya_enviado_disco(clave_unica):
     try:
         data = {}
@@ -202,29 +224,29 @@ def cerrar_operacion_tf(etiqueta_tf, tipo_dir, precio_entrada, cierre_vela, modo
     dif_pts = round(abs(cierre_vela - precio_entrada), 2)
     if lista_marcadores:
         lista_marcadores[-1]["text"] += " ✅" if gano else " ❌"
+    clave_w = "wins_15m" if etiqueta_tf == "15M" else "wins_5m"
+    clave_l = "loss_15m" if etiqueta_tf == "15M" else "loss_5m"
     if gano:
-        ESTADO["wins_hoy"] += 1
+        ESTADO[clave_w] += 1
         encabezado_res = f"✅🟢💰 PROFIT CONFIRMADO ({etiqueta_tf}: +{dif_pts} USD) 💰🟢✅"
         res_corto = f"PROFIT (+{dif_pts} USD)"
     else:
-        ESTADO["loss_hoy"] += 1
+        ESTADO[clave_l] += 1
         encabezado_res = f"❌🔴🛑 LOSS CONFIRMADO ({etiqueta_tf}: -{dif_pts} USD) 🛑🔴❌"
         res_corto = f"LOSS (-{dif_pts} USD)"
-    guardar_racha_disco(ESTADO["wins_hoy"], ESTADO["loss_hoy"])
-    total_ops = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
-    efectividad = round((ESTADO["wins_hoy"] / total_ops) * 100, 1) if total_ops > 0 else 0.0
-    racha_str = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({efectividad}%)"
+    guardar_racha_disco(ESTADO["wins_5m"], ESTADO["loss_5m"], ESTADO["wins_15m"], ESTADO["loss_15m"])
+    racha_str = texto_racha_tf(etiqueta_tf)
     msg_cierre = (
         f"{encabezado_res}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📌 Entrada: {precio_entrada} ➡️ Cierre: {cierre_vela}\n"
         f"🧩 Motores: {modo} ({calidad} • {score}/100)\n"
-        f"📊 Racha hoy: {racha_str}"
+        f"📊 Racha {etiqueta_tf} hoy: {racha_str}"
     )
     registrar_aviso(
         f"Cierre {etiqueta_tf}", "up" if gano else "down",
         f"{'✅🟢💰' if gano else '❌🔴🛑'} {etiqueta_tf}: {res_corto}",
-        f"Entrada: {precio_entrada} -> Cierre: {cierre_vela} | Racha: {racha_str}",
+        f"Entrada: {precio_entrada} -> Cierre: {cierre_vela} | Racha {etiqueta_tf}: {racha_str}",
         msg_tg=msg_cierre, clave_unica=f"cierre_{etiqueta_tf}_{vela_id_cerrada}"
     )
 
@@ -278,14 +300,12 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21
     open_v, high_v, low_v, close_v = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
     high_prev, low_prev = float(v_prev[2]), float(v_prev[3])
     ema9, ema21 = round(ema9_s[-1], 2), round(ema21_s[-1], 2)
-    ema9_prev, ema21_prev = ema9_s[-2], ema21_s[-2]
 
     res_sr, sup_sr = detectar_sr_fractales(r_klines)
     cerca_sup = any(abs(low_v - s["precio"]) <= 45.0 or abs(low_prev - s["precio"]) <= 45.0 for s in sup_sr)
     cerca_res = any(abs(high_v - r["precio"]) <= 45.0 or abs(high_prev - r["precio"]) <= 45.0 for r in res_sr)
     rompio_res = any(open_v <= r["precio"] and close_v > r["precio"] + 3.0 for r in res_sr)
     rompio_sup = any(open_v >= s["precio"] and close_v < s["precio"] - 3.0 for s in sup_sr)
-
     ventana_caja = r_klines[-19:-1]
     techo_caja = round(max(float(x[2]) for x in ventana_caja), 2)
     piso_caja = round(min(float(x[3]) for x in ventana_caja), 2)
@@ -312,10 +332,13 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema21
         up_hits.append("M3 Rango")
     if (high_v >= zona_techo or cerca_res) and close_v < open_v and rsi7 >= 32.0:
         dn_hits.append("M3 Rango")
-    if ema9_prev <= ema21_prev and ema9 > ema21 and close_v > open_v:
-        up_hits.append("M4 Cruce EMA")
-    if ema9_prev >= ema21_prev and ema9 < ema21 and close_v < open_v:
-        dn_hits.append("M4 Cruce EMA")
+    rango_v = max(0.0, high_v - low_v)
+    mecha_inf = min(open_v, close_v) - low_v
+    mecha_sup = high_v - max(open_v, close_v)
+    if rango_v >= 8.0 and mecha_inf >= rango_v * 0.45 and mecha_sup <= rango_v * 0.30 and close_v > open_v:
+        up_hits.append("M4 Rechazo Mecha")
+    if rango_v >= 8.0 and mecha_sup >= rango_v * 0.45 and mecha_inf <= rango_v * 0.30 and close_v < open_v:
+        dn_hits.append("M4 Rechazo Mecha")
     if rsi7_prev <= 34.0 and rsi7 > rsi7_prev and close_v > open_v:
         up_hits.append("M5 Giro RSI7")
     if rsi7_prev >= 66.0 and rsi7 < rsi7_prev and close_v < open_v:
@@ -373,7 +396,6 @@ def obtener_datos_binance(tf="5m"):
     ema21_15m = round(ema21_15s[-1], 2)
     rsi7_15m, rsi7_15_prev = calcular_rsi(cierres_15m, 7), calcular_rsi(cierres_15m[:-1], 7)
     adx_15m = calcular_adx(r15, 14)
-
     s_up, m_up, c_up, sc_up, s_dn, m_dn, c_dn, sc_dn, meta = evaluar_motores_libres(
         r5, depth, delta_actual, ema9_5s, ema21_5s, ema21_15m, adx_actual, rsi7_actual, rsi7_prev, "5M"
     )
@@ -385,9 +407,8 @@ def obtener_datos_binance(tf="5m"):
     en_ventana_15m = 30 <= restante_15_seg <= 895
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
     preaviso = f"5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
-    total_r = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
-    ef_r = round((ESTADO["wins_hoy"] / total_r) * 100, 1) if total_r > 0 else 0.0
-    racha_actual = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({ef_r}%)"
+    racha_5m = texto_racha_tf("5M")
+    racha_15m = texto_racha_tf("15M")
 
     if not ESTADO["pausa_manual"] and ESTADO["tipo_15m"] == "neutro" and en_ventana_15m and (s15_up or s15_dn):
         with LOCK_TG:
@@ -415,26 +436,26 @@ def obtener_datos_binance(tf="5m"):
                     f"🤝 Acuerdo: {cons15} sistemas | 💎 Puntaje: {ESTADO['score_15m']}/100\n"
                     f"🧩 Motores: {ESTADO['modo_15m']}\n🎯 Entrada: {ESTADO['entrada_15m']}\n"
                     f"✅ Conf: {meta15['techo_caja']} | 🛑 Inval: {meta15['piso_caja']}\n"
-                    f"📊 Racha hoy: {racha_actual}"
+                    f"📊 Racha 15M hoy: {racha_15m}"
                 )
                 registrar_aviso(
                     f"Señal 15M ({cons15})", "up" if es_up15 else "down",
                     f"15M • {dir15} @ {ESTADO['entrada_15m']} ({cons15})",
-                    f"{ESTADO['modo_15m']} | Racha: {racha_actual}", msg_tg=msg_15, clave_unica=f"entrada15_{open_15_ms}"
+                    f"{ESTADO['modo_15m']} | Racha 15M: {racha_15m}", msg_tg=msg_15, clave_unica=f"entrada15_{open_15_ms}"
                 )
-
     if ESTADO["pausa_manual"]:
         ESTADO["senal"] = "⏸️ BOT PAUSADO DESDE TELEGRAM (/activar)"
         ESTADO["detalle"] = "Envía /activar en Telegram para reanudar alertas."
     elif ESTADO["tipo"] == "neutro":
         aviso_prox = meta["acercamiento_msg"] or meta15["acercamiento_msg"]
         tf_prox = "5M" if meta["acercamiento_msg"] else "15M"
+        racha_prox = racha_5m if tf_prox == "5M" else racha_15m
         if ESTADO["radar_activo"] and (ahora_seg - ESTADO["ultimo_radar_ts"]) >= 1200 and aviso_prox and not ESTADO["radar_enviado"] and not (s_up or s_dn):
             with LOCK_TG:
                 if not ESTADO["radar_enviado"] and ESTADO["tipo"] == "neutro":
                     ESTADO["radar_enviado"] = True
                     ESTADO["ultimo_radar_ts"] = ahora_seg
-                    msg_prox = f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}\n📊 Racha hoy: {racha_actual}"
+                    msg_prox = f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨\n━━━━━━━━━━━━━━━━━━━━━━━━\n📍 {aviso_prox}\n🧭 Régimen: {meta['regimen']} | 15M: {dir_15m}\n📊 Racha {tf_prox} hoy: {racha_prox}"
                     registrar_aviso(f"Proximidad {tf_prox}", "neutro", f"🚨🟡 SE ACERCA OPERACIÓN EN {tf_prox} 🟡🚨", aviso_prox, msg_tg=msg_prox, clave_unica=f"prox_{open_time_ms}")
         if en_ventana_5m and (s_up or s_dn):
             with LOCK_TG:
@@ -468,18 +489,17 @@ def obtener_datos_binance(tf="5m"):
                         f"🧩 Motores: {modo}\n🎯 Entrada: {ESTADO['entrada']}\n"
                         f"✅ Conf: {meta['techo_caja']} | 🛑 Inval: {meta['piso_caja']}\n"
                         f"📊 Flujo: Delta {delta_actual} BTC | {info_libro} | 15M: {dir_15m}\n"
-                        f"🏆 Racha hoy: {racha_actual}"
+                        f"🏆 Racha 5M hoy: {racha_5m}"
                     )
                     registrar_aviso(
                         f"Señal 5M ({cons5})", "up" if es_up else "down",
                         f"5M • {dir_txt} @ {ESTADO['entrada']} ({cons5})",
-                        f"{modo} | Racha: {racha_actual}",
+                        f"{modo} | Racha 5M: {racha_5m}",
                         msg_tg=msg_entrada, clave_unica=f"entrada_{open_time_ms}"
                     )
         else:
             ESTADO["senal"] = "VIGILANDO 5 MOTORES (5M + 15M)"
             ESTADO["detalle"] = f"Conf: {meta['techo_caja']} | Inval: {meta['piso_caja']} | ADX: {adx_actual}"
-
     es_15 = (tf == "15m")
     serie_raw = r15 if es_15 else (r1 if tf == "1m" else r5)
     velas, deltas, cierres_tf = list(), list(), list()
@@ -725,21 +745,24 @@ def escuchar_comandos_telegram():
                         enviar_tg_directo("🔭 AVISOS DE PROXIMIDAD 5M / 15M ACTIVADOS.")
                     elif texto == "/estado":
                         verificar_reset_diario()
-                        total = ESTADO["wins_hoy"] + ESTADO["loss_hoy"]
-                        ef = round((ESTADO["wins_hoy"] / total) * 100, 1) if total > 0 else 0.0
                         estado_txt = "PAUSADO" if ESTADO["pausa_manual"] else "ACTIVO 24/7"
-                        racha_txt = f"{ESTADO['wins_hoy']}W y {ESTADO['loss_hoy']}L ({ef}%)"
+                        racha_5m = texto_racha_tf("5M")
+                        racha_15m = texto_racha_tf("15M")
+                        wt = ESTADO["wins_5m"] + ESTADO["wins_15m"]
+                        lt = ESTADO["loss_5m"] + ESTADO["loss_15m"]
+                        eft = round((wt / (wt + lt)) * 100, 1) if (wt + lt) > 0 else 0.0
                         enviar_tg_directo(
                             f"📊 ESTADO • ARRAIZ MOISÉS PRO\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
                             f"⚙️ Motor: {estado_txt} (Uptime: {formato_uptime()})\n"
                             f"🧭 Régimen: {ESTADO['regimen']}\n"
                             f"✅ Conf. Caja: {ESTADO['confirmacion']} | 🛑 Inval: {ESTADO['invalidacion']}\n"
-                            f"🏆 Racha hoy: {racha_txt}"
+                            f"🏆 Racha 5M: {racha_5m}\n"
+                            f"⚪ Racha 15M: {racha_15m}\n"
+                            f"📈 Global: {wt}W y {lt}L ({eft}%)"
                         )
         except Exception:
             time.sleep(5)
         time.sleep(1)
-
 def vigia_autonomo_24_7():
     while True:
         try:
@@ -775,7 +798,7 @@ def api_test_tg():
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
     msg_prueba = (
         f"🟢🟢 MOTOR SISTEMÁTICO ACTIVO ✅ 🟢🟢\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango\n"
+        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7\n"
         f"🎯 Puntaje objetivo: 0 a 100 pts (Confiable >= 75)\n"
         f"⏱️ Uptime actual: {formato_uptime()}\n"
         f"📲 Comandos: /estado | /pausa | /activar | /radar off | /radar on"
