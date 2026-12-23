@@ -63,8 +63,8 @@ ESTADO = {
     "calidad": "",
     "score": 0,
     "regimen": "ANALIZANDO",
-    "senal": "VIGILANDO 6 MOTORES (5M + 15M)",
-    "detalle": "Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 + S/R Previa",
+    "senal": "SIN ENTRADA • ESPERANDO CONFIRMACIÓN",
+    "detalle": "Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 + Tendencia/Patrón",
     "confirmacion": None,
     "invalidacion": None,
     "entrada": None,
@@ -296,9 +296,10 @@ def detectar_sr_fractales(r_klines):
     return resistencias[-4:], soportes[-4:]
 
 def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_ref_mayor, adx, rsi7, rsi7_prev, etiqueta_tf="5M"):
-    v_actual, v_prev = r_klines[-1], r_klines[-2]
+    v_actual, v_prev, v_prev2 = r_klines[-1], r_klines[-2], r_klines[-3]
     open_v, high_v, low_v, close_v = float(v_actual[1]), float(v_actual[2]), float(v_actual[3]), float(v_actual[4])
     open_prev, high_prev, low_prev, close_prev = float(v_prev[1]), float(v_prev[2]), float(v_prev[3]), float(v_prev[4])
+    open_p2, close_p2 = float(v_prev2[1]), float(v_prev2[4])
     ema9, ema21 = round(ema9_s[-1], 2), round(ema21_s[-1], 2)
     escala = 2.0 if etiqueta_tf == "15M" else 1.0
     tol_sr = 45.0 * escala
@@ -346,20 +347,17 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_r
         up_hits.append("M5 Giro RSI7")
     if rsi7_prev >= 66.0 and rsi7 < rsi7_prev and close_v < open_v:
         dn_hits.append("M5 Giro RSI7")
-    rebote_sup_prev = any(
-        (low_prev <= s["precio"] + tol_sr and low_prev >= s["precio"] - tol_sr * 1.5)
-        and close_prev > open_prev and close_prev > s["precio"]
-        for s in sup_sr
-    )
-    rebote_res_prev = any(
-        (high_prev >= r["precio"] - tol_sr and high_prev <= r["precio"] + tol_sr * 1.5)
-        and close_prev < open_prev and close_prev < r["precio"]
-        for r in res_sr
-    )
-    if rebote_sup_prev:
-        up_hits.append("M6 S/R Vela Previa")
-    if rebote_res_prev:
-        dn_hits.append("M6 S/R Vela Previa")
+    rango_prev = max(0.0, high_prev - low_prev)
+    env_up = close_prev > open_prev and close_p2 < open_p2 and close_prev >= open_p2 and open_prev <= close_p2
+    env_dn = close_prev < open_prev and close_p2 > open_p2 and close_prev <= open_p2 and open_prev >= close_p2
+    pin_up = rango_prev >= 10.0 * escala and (min(open_prev, close_prev) - low_prev) >= rango_prev * 0.50 and close_prev > open_prev
+    pin_dn = rango_prev >= 10.0 * escala and (high_prev - max(open_prev, close_prev)) >= rango_prev * 0.50 and close_prev < open_prev
+    lt_alcista = len(sup_sr) >= 2 and sup_sr[-1]["precio"] > sup_sr[-2]["precio"] and low_prev >= sup_sr[-1]["precio"] - 22.0 * escala
+    lt_bajista = len(res_sr) >= 2 and res_sr[-1]["precio"] < res_sr[-2]["precio"] and high_prev <= res_sr[-1]["precio"] + 22.0 * escala
+    if lt_alcista and (env_up or pin_up):
+        up_hits.append("M6 Tendencia + Patrón")
+    if lt_bajista and (env_dn or pin_dn):
+        dn_hits.append("M6 Tendencia + Patrón")
 
     score_up = min(100, 45 + len(up_hits) * 15 + (10 if close_v > ema_ref_mayor else 0) + (10 if delta_actual > 0.5 else 0) + (5 if imbalance >= 48.0 else 0))
     score_dn = min(100, 45 + len(dn_hits) * 15 + (10 if close_v < ema_ref_mayor else 0) + (10 if delta_actual < -0.5 else 0) + (5 if asks_pct >= 48.0 else 0))
@@ -423,7 +421,7 @@ def obtener_datos_binance(tf="5m"):
     )
     ESTADO["confirmacion"], ESTADO["invalidacion"], ESTADO["regimen"] = meta["techo_caja"], meta["piso_caja"], meta["regimen"]
     en_ventana_5m = 20 <= restante_seg <= 300
-    en_ventana_15m = 180 <= restante_15_seg <= 660
+    en_ventana_15m = (180 <= restante_15_seg <= 660) and (adx_15m >= 20.0)
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
     preaviso = f"5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
     racha_5m = texto_racha_tf("5M")
@@ -486,18 +484,19 @@ def obtener_datos_binance(tf="5m"):
                     cons5 = meta["consenso_up"] if es_up else meta["consenso_dn"]
                     num5 = meta["num_up"] if es_up else meta["num_dn"]
                     dir_txt = "UP" if es_up else "DOWN"
+                    es_vip = (num5 >= 3 and score >= 85)
                     ESTADO["tipo"] = "up" if es_up else "down"
                     ESTADO["calidad"], ESTADO["score"], ESTADO["modo"] = calidad, score, modo
                     ESTADO["entrada"] = round(close_5m, 2)
-                    ESTADO["senal"] = f"5M {dir_txt} • {cons5} ({score}/100)"
+                    ESTADO["senal"] = f"👑 SOÑADORA • 5M {dir_txt} ({cons5})" if es_vip else f"5M {dir_txt} • {cons5} ({score}/100)"
                     ESTADO["detalle"] = f"{modo} | Delta {delta_actual} | ADX {adx_actual}"
                     ESTADO["telegram_enviado"] = True
                     ESTADO["marcadores"].append({
                         "time": open_time_ms // 1000,
                         "position": "belowBar" if es_up else "aboveBar",
-                        "color": "#ffffff",
+                        "color": "#f1c40f" if es_vip else "#ffffff",
                         "shape": "arrowUp" if es_up else "arrowDown",
-                        "text": f"5M {dir_txt} {cons5}"
+                        "text": f"SOÑADORA 5M {dir_txt} {cons5}" if es_vip else f"5M {dir_txt} {cons5}"
                     })
                     ESTADO["marcadores"] = ESTADO["marcadores"][-25:]
                     info_libro = f"Bids: {meta['imbalance']}%" if es_up else f"Asks: {round(100 - meta['imbalance'], 1)}%"
@@ -517,7 +516,7 @@ def obtener_datos_binance(tf="5m"):
                         f"{modo} | Racha 5M: {racha_5m}",
                         msg_tg=msg_entrada, clave_unica=f"entrada_{open_time_ms}"
                     )
-                    if num5 >= 3 and score >= 85:
+                    if es_vip:
                         msg_vip = (
                             f"👑💎 SUPER SOÑADORA • 5M {dir_txt} 💎👑\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
                             f"🤝 Acuerdo: {cons5} sistemas | 🎯 Puntaje: {score}/100\n"
@@ -532,8 +531,8 @@ def obtener_datos_binance(tf="5m"):
                             msg_tg=msg_vip, clave_unica=f"vip_5M_{open_time_ms}"
                         )
         else:
-            ESTADO["senal"] = "VIGILANDO 6 MOTORES (5M + 15M)"
-            ESTADO["detalle"] = f"Conf: {meta['techo_caja']} | Inval: {meta['piso_caja']} | ADX: {adx_actual}"
+            ESTADO["senal"] = f"SIN ENTRADA • {meta['regimen']}"
+            ESTADO["detalle"] = f"Esperando corrección o ruptura | Conf: {meta['techo_caja']} | Inval: {meta['piso_caja']}"
     es_15 = (tf == "15m")
     serie_raw = r15 if es_15 else (r1 if tf == "1m" else r5)
     velas, deltas, cierres_tf = list(), list(), list()
@@ -831,7 +830,7 @@ def api_test_tg():
         return jsonify({"mensaje": "⚠️ Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID en Render."})
     msg_prueba = (
         f"🟢🟢 MOTOR SISTEMÁTICO ACTIVO ✅ 🟢🟢\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 + S/R Previa\n"
+        f"🧭 Motores 5M + 15M: Ruptura + Pullback + Rango + Rechazo Mecha + Giro RSI7 + Tendencia/Patrón\n"
         f"🎯 Puntaje objetivo: 0 a 100 pts (Confiable >= 75)\n"
         f"⏱️ Uptime actual: {formato_uptime()}\n"
         f"📲 Comandos: /estado | /pausa | /activar | /radar off | /radar on"
