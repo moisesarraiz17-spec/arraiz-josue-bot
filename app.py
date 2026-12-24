@@ -10,6 +10,8 @@ from flask import Flask, jsonify, request, render_template_string, Response
 LOCK_TG = threading.Lock()
 LOCK_FILE = "/tmp/arraiz_tg_locks.json"
 RACHA_FILE = "/tmp/arraiz_racha_diaria.json"
+VIP_FILE = "/tmp/arraiz_vip_24h.json"
+MAX_VIP_24H = 2
 INICIO_SERVIDOR = time.time()
 app = Flask(__name__)
 
@@ -21,27 +23,48 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 WEB_USER = os.environ.get("WEB_USER", "moises").strip()
 WEB_PASS = os.environ.get("WEB_PASS", "arraiz2026").strip()
 TZ_VE = timezone(timedelta(hours=-4))
+
+MOTORES_BASE = [
+    "M1 Ruptura",
+    "M2 Pullback",
+    "M3 Rango",
+    "M4 Rechazo Mecha",
+    "M5 Giro RSI7",
+    "M6 Tendencia + Patrón",
+]
 def fecha_ve():
     return datetime.now(TZ_VE).strftime("%Y-%m-%d")
 
+def stats_motores_vacios():
+    return {m: {"w": 0, "l": 0} for m in MOTORES_BASE}
+
 def cargar_racha_disco():
     hoy = fecha_ve()
+    base_m = stats_motores_vacios()
     try:
         if os.path.exists(RACHA_FILE):
             with open(RACHA_FILE, "r") as f:
                 data = json.load(f)
             if data.get("fecha") == hoy:
+                guardados = data.get("motores", {})
+                for m in MOTORES_BASE:
+                    if m in guardados:
+                        base_m[m] = {
+                            "w": int(guardados[m].get("w", 0)),
+                            "l": int(guardados[m].get("l", 0)),
+                        }
                 return (
                     int(data.get("wins_5m", 0)),
                     int(data.get("loss_5m", 0)),
                     int(data.get("wins_15m", 0)),
                     int(data.get("loss_15m", 0)),
+                    base_m,
                 )
     except Exception:
         pass
-    return 0, 0, 0, 0
+    return 0, 0, 0, 0, base_m
 
-def guardar_racha_disco(w5, l5, w15, l15):
+def guardar_racha_disco(w5, l5, w15, l15, motores=None):
     try:
         with open(RACHA_FILE, "w") as f:
             json.dump({
@@ -50,10 +73,11 @@ def guardar_racha_disco(w5, l5, w15, l15):
                 "loss_5m": l5,
                 "wins_15m": w15,
                 "loss_15m": l15,
+                "motores": motores if motores is not None else ESTADO.get("motores_stats", stats_motores_vacios()),
             }, f)
     except Exception:
         pass
-W5_INIT, L5_INIT, W15_INIT, L15_INIT = cargar_racha_disco()
+W5_INIT, L5_INIT, W15_INIT, L15_INIT, MOTORES_INIT = cargar_racha_disco()
 ESTADO = {
     "fecha_racha": fecha_ve(),
     "vela_id": None,
@@ -83,11 +107,11 @@ ESTADO = {
     "loss_5m": L5_INIT,
     "wins_15m": W15_INIT,
     "loss_15m": L15_INIT,
+    "motores_stats": MOTORES_INIT,
     "avisos": list(),
     "marcadores": list(),
     "marcadores_15m": list(),
 }
-
 def texto_racha_tf(etiqueta_tf):
     if etiqueta_tf == "15M":
         w, l = ESTADO["wins_15m"], ESTADO["loss_15m"]
@@ -96,6 +120,7 @@ def texto_racha_tf(etiqueta_tf):
     total = w + l
     ef = round((w / total) * 100, 1) if total > 0 else 0.0
     return f"{w}W y {l}L ({ef}%)"
+
 def check_auth(username, password):
     return username == WEB_USER and password == WEB_PASS
 
@@ -126,7 +151,8 @@ def verificar_reset_diario():
         ESTADO["loss_5m"] = 0
         ESTADO["wins_15m"] = 0
         ESTADO["loss_15m"] = 0
-        guardar_racha_disco(0, 0, 0, 0)
+        ESTADO["motores_stats"] = stats_motores_vacios()
+        guardar_racha_disco(0, 0, 0, 0, ESTADO["motores_stats"])
 def ya_enviado_disco(clave_unica):
     try:
         data = {}
@@ -144,6 +170,27 @@ def ya_enviado_disco(clave_unica):
         return False
     except Exception:
         return False
+
+def puede_enviar_vip_24h(registrar=False):
+    ahora = int(time.time())
+    corte = ahora - 86400
+    marcas = []
+    try:
+        if os.path.exists(VIP_FILE):
+            with open(VIP_FILE, "r") as f:
+                marcas = [int(t) for t in json.load(f) if int(t) >= corte]
+    except Exception:
+        marcas = []
+    if len(marcas) >= MAX_VIP_24H:
+        return False
+    if registrar:
+        marcas.append(ahora)
+        try:
+            with open(VIP_FILE, "w") as f:
+                json.dump(marcas, f)
+        except Exception:
+            pass
+    return True
 
 def enviar_tg_directo(texto_completo):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
@@ -226,16 +273,24 @@ def cerrar_operacion_tf(etiqueta_tf, tipo_dir, precio_entrada, cierre_vela, modo
         lista_marcadores[-1]["text"] += " ✅" if gano else " ❌"
     clave_w = "wins_15m" if etiqueta_tf == "15M" else "wins_5m"
     clave_l = "loss_15m" if etiqueta_tf == "15M" else "loss_5m"
-    if gano:
-        ESTADO[clave_w] += 1
-        encabezado_res = f"✅🟢💰 PROFIT CONFIRMADO ({etiqueta_tf}: +{dif_pts} USD) 💰🟢✅"
-        res_corto = f"PROFIT (+{dif_pts} USD)"
-    else:
-        ESTADO[clave_l] += 1
-        encabezado_res = f"❌🔴🛑 LOSS CONFIRMADO ({etiqueta_tf}: -{dif_pts} USD) 🛑🔴❌"
-        res_corto = f"LOSS (-{dif_pts} USD)"
-    guardar_racha_disco(ESTADO["wins_5m"], ESTADO["loss_5m"], ESTADO["wins_15m"], ESTADO["loss_15m"])
+    ESTADO[clave_w if gano else clave_l] += 1
+    if modo:
+        campo = "w" if gano else "l"
+        for nombre in [x.strip() for x in modo.split("+") if x.strip()]:
+            if nombre in ESTADO["motores_stats"]:
+                ESTADO["motores_stats"][nombre][campo] += 1
+    guardar_racha_disco(
+        ESTADO["wins_5m"], ESTADO["loss_5m"],
+        ESTADO["wins_15m"], ESTADO["loss_15m"],
+        ESTADO["motores_stats"]
+    )
     racha_str = texto_racha_tf(etiqueta_tf)
+    encabezado_res = (
+        f"✅🟢💰 PROFIT CONFIRMADO ({etiqueta_tf}: +{dif_pts} USD) 💰🟢✅"
+        if gano else
+        f"❌🔴🛑 LOSS CONFIRMADO ({etiqueta_tf}: -{dif_pts} USD) 🛑🔴❌"
+    )
+    res_corto = f"PROFIT (+{dif_pts} USD)" if gano else f"LOSS (-{dif_pts} USD)"
     msg_cierre = (
         f"{encabezado_res}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -321,21 +376,28 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_r
     asks_vol = sum(float(a[1]) for a in depth.get("asks", list()))
     imbalance = round((bids_vol / (bids_vol + asks_vol)) * 100, 1) if (bids_vol + asks_vol) > 0 else 50.0
     asks_pct = round(100.0 - imbalance, 1)
-    regimen = "TENDENCIA" if adx >= 22.0 else "RANGO / LATERAL"
-
+    en_tendencia = adx >= 22.0
+    regimen = "TENDENCIA" if en_tendencia else "RANGO / LATERAL"
     up_hits, dn_hits = list(), list()
-    if (close_v > techo_caja + tol_rup or rompio_res) and close_v > open_v:
-        up_hits.append("M1 Ruptura")
-    if (close_v < piso_caja - tol_rup or rompio_sup) and close_v < open_v:
-        dn_hits.append("M1 Ruptura")
-    if close_v > ema9 and ema9 >= ema21 and (low_v <= ema9 + 30.0 * escala or low_prev <= ema21 + 22.0 * escala) and close_v > open_v:
-        up_hits.append("M2 Pullback")
-    if close_v < ema9 and ema9 <= ema21 and (high_v >= ema9 - 30.0 * escala or high_prev >= ema21 - 22.0 * escala) and close_v < open_v:
-        dn_hits.append("M2 Pullback")
-    if (low_v <= zona_piso or cerca_sup) and close_v > open_v and rsi7 <= 68.0:
-        up_hits.append("M3 Rango")
-    if (high_v >= zona_techo or cerca_res) and close_v < open_v and rsi7 >= 32.0:
-        dn_hits.append("M3 Rango")
+    if en_tendencia:
+        if (close_v > techo_caja + tol_rup or rompio_res) and close_v > open_v:
+            up_hits.append("M1 Ruptura")
+        if (close_v < piso_caja - tol_rup or rompio_sup) and close_v < open_v:
+            dn_hits.append("M1 Ruptura")
+        if close_v > ema9 and ema9 >= ema21 and (low_v <= ema9 + 30.0 * escala or low_prev <= ema21 + 22.0 * escala) and close_v > open_v:
+            up_hits.append("M2 Pullback")
+        if close_v < ema9 and ema9 <= ema21 and (high_v >= ema9 - 30.0 * escala or high_prev >= ema21 - 22.0 * escala) and close_v < open_v:
+            dn_hits.append("M2 Pullback")
+    else:
+        if (low_v <= zona_piso or cerca_sup) and close_v > open_v and rsi7 <= 68.0:
+            up_hits.append("M3 Rango")
+        if (high_v >= zona_techo or cerca_res) and close_v < open_v and rsi7 >= 32.0:
+            dn_hits.append("M3 Rango")
+        if rsi7_prev <= 34.0 and rsi7 > rsi7_prev and close_v > open_v:
+            up_hits.append("M5 Giro RSI7")
+        if rsi7_prev >= 66.0 and rsi7 < rsi7_prev and close_v < open_v:
+            dn_hits.append("M5 Giro RSI7")
+
     rango_v = max(0.0, high_v - low_v)
     mecha_inf = min(open_v, close_v) - low_v
     mecha_sup = high_v - max(open_v, close_v)
@@ -343,10 +405,7 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_r
         up_hits.append("M4 Rechazo Mecha")
     if rango_v >= 8.0 * escala and mecha_sup >= rango_v * 0.45 and mecha_inf <= rango_v * 0.30 and close_v < open_v:
         dn_hits.append("M4 Rechazo Mecha")
-    if rsi7_prev <= 34.0 and rsi7 > rsi7_prev and close_v > open_v:
-        up_hits.append("M5 Giro RSI7")
-    if rsi7_prev >= 66.0 and rsi7 < rsi7_prev and close_v < open_v:
-        dn_hits.append("M5 Giro RSI7")
+
     rango_prev = max(0.0, high_prev - low_prev)
     env_up = close_prev > open_prev and close_p2 < open_p2 and close_prev >= open_p2 and open_prev <= close_p2
     env_dn = close_prev < open_prev and close_p2 > open_p2 and close_prev <= open_p2 and open_prev >= close_p2
@@ -359,10 +418,10 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_r
     if lt_bajista and (env_dn or pin_dn):
         dn_hits.append("M6 Tendencia + Patrón")
 
-    score_up = min(100, 45 + len(up_hits) * 15 + (10 if close_v > ema_ref_mayor else 0) + (10 if delta_actual > 0.5 else 0) + (5 if imbalance >= 48.0 else 0))
-    score_dn = min(100, 45 + len(dn_hits) * 15 + (10 if close_v < ema_ref_mayor else 0) + (10 if delta_actual < -0.5 else 0) + (5 if asks_pct >= 48.0 else 0))
-    s_up = len(up_hits) > 0 and (len(up_hits) > len(dn_hits) or (len(up_hits) == len(dn_hits) and delta_actual >= 0))
-    s_dn = len(dn_hits) > 0 and not s_up
+    score_up = min(100, 25 + len(up_hits) * 18 + (10 if close_v > ema_ref_mayor else 0) + (8 if delta_actual > 1.0 else 0) + (5 if imbalance >= 52.0 else 0))
+    score_dn = min(100, 25 + len(dn_hits) * 18 + (10 if close_v < ema_ref_mayor else 0) + (8 if delta_actual < -1.0 else 0) + (5 if asks_pct >= 52.0 else 0))
+    s_up = len(up_hits) >= 2 and len(dn_hits) == 0
+    s_dn = len(dn_hits) >= 2 and len(up_hits) == 0
 
     acercamiento_msg = ""
     if high_v >= zona_techo and close_v <= techo_caja + 10.0 * escala:
@@ -383,9 +442,9 @@ def evaluar_motores_libres(r_klines, depth, delta_actual, ema9_s, ema21_s, ema_r
         s_dn, " + ".join(dn_hits), "CONFIABLE" if score_dn >= 75 else "LIBRE", score_dn, meta
     )
 def obtener_datos_binance(tf="5m"):
-    r1 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "1m", "limit": 30}, timeout=5).json()
     r5 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "5m", "limit": 70}, timeout=5).json()
     r15 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "15m", "limit": 65}, timeout=5).json()
+    r1 = requests.get(f"https://{BINANCE_HOST}/api/v3/klines", params={"symbol": SYMBOL, "interval": "1m", "limit": 30}, timeout=5).json() if tf == "1m" else r5
     depth = requests.get(f"https://{BINANCE_HOST}/api/v3/depth", params={"symbol": SYMBOL, "limit": 20}, timeout=5).json()
 
     v_actual, v15_actual = r5[-1], r15[-1]
@@ -420,13 +479,12 @@ def obtener_datos_binance(tf="5m"):
         r15, depth, delta_15m, ema9_15s, ema21_15s, ema50_15m, adx_15m, rsi7_15m, rsi7_15_prev, "15M"
     )
     ESTADO["confirmacion"], ESTADO["invalidacion"], ESTADO["regimen"] = meta["techo_caja"], meta["piso_caja"], meta["regimen"]
-    en_ventana_5m = 20 <= restante_seg <= 300
+    en_ventana_5m = 120 <= restante_seg <= 275
     en_ventana_15m = (180 <= restante_15_seg <= 660) and (adx_15m >= 20.0)
     dir_15m = "Alcista" if close_5m > ema21_15m else "Bajista"
     preaviso = f"5M: {meta['regimen']} (ADX {adx_actual} | RSI7 {rsi7_actual}) | 15M: {dir_15m} (ADX {adx_15m})"
     racha_5m = texto_racha_tf("5M")
     racha_15m = texto_racha_tf("15M")
-
     if not ESTADO["pausa_manual"] and ESTADO["tipo_15m"] == "neutro" and en_ventana_15m and (s15_up or s15_dn):
         with LOCK_TG:
             if ESTADO["tipo_15m"] == "neutro" and not ESTADO["telegram_15m_enviado"]:
@@ -484,7 +542,7 @@ def obtener_datos_binance(tf="5m"):
                     cons5 = meta["consenso_up"] if es_up else meta["consenso_dn"]
                     num5 = meta["num_up"] if es_up else meta["num_dn"]
                     dir_txt = "UP" if es_up else "DOWN"
-                    es_vip = (num5 >= 3 and score >= 85)
+                    es_vip = (num5 >= 3 and score >= 85 and puede_enviar_vip_24h(registrar=False))
                     ESTADO["tipo"] = "up" if es_up else "down"
                     ESTADO["calidad"], ESTADO["score"], ESTADO["modo"] = calidad, score, modo
                     ESTADO["entrada"] = round(close_5m, 2)
@@ -516,7 +574,7 @@ def obtener_datos_binance(tf="5m"):
                         f"{modo} | Racha 5M: {racha_5m}",
                         msg_tg=msg_entrada, clave_unica=f"entrada_{open_time_ms}"
                     )
-                    if es_vip:
+                    if es_vip and puede_enviar_vip_24h(registrar=True):
                         msg_vip = (
                             f"👑💎 SUPER SOÑADORA • 5M {dir_txt} 💎👑\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
                             f"🤝 Acuerdo: {cons5} sistemas | 🎯 Puntaje: {score}/100\n"
@@ -664,7 +722,7 @@ async function actualizar() {
   } catch (e) {}
 }
 window.addEventListener('resize', function() { chart.applyOptions({ width: document.getElementById('chart-wrap').clientWidth }); });
-setInterval(actualizar, 2000);
+setInterval(actualizar, 5000);
 actualizar();
 </script>"""
 HTML_PANEL_OVERLAYS = """
@@ -748,6 +806,43 @@ HTML_PANEL_OVERLAYS = """
 </script></body></html>"""
 
 HTML_PANEL = HTML_PANEL_HEAD + HTML_PANEL_JS + HTML_PANEL_OVERLAYS
+HTML_LIGERO = """<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ARRAIZ LITE</title>
+<style>
+  body { background:#0b0e14; color:#f0f6fc; font-family:system-ui,sans-serif; margin:0; padding:10px; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .card { background:#131722; border:1px solid #2a2e39; border-radius:10px; padding:10px; margin-bottom:8px; font-size:12px; }
+  .up { border-color:#2ea043; color:#3fb950; }
+  .down { border-color:#f85149; color:#ff7b72; }
+  .neutro { border-color:#d4ac0d; color:#e3b341; }
+  .item { background:#0d1117; border-left:3px solid #e3b341; padding:6px 8px; border-radius:6px; margin-top:6px; font-size:11px; }
+</style></head>
+<body>
+  <div class="top"><strong id="precio">BTC --</strong><strong id="reloj" style="color:#58a6ff;">05:00</strong></div>
+  <div id="box" class="card neutro"><strong id="senal">CARGANDO...</strong><div id="det" style="color:#c9d1d9;margin-top:4px;">--</div><div id="pre" style="color:#8b949e;margin-top:4px;font-size:11px;">--</div></div>
+  <div class="card"><strong>Últimas alertas</strong><div id="avisos">--</div></div>
+<script>
+async function tick() {
+  try {
+    const d = await (await fetch('/api/datos?tf=5m')).json();
+    if (d.error) return;
+    document.getElementById('precio').innerText = 'BTC ' + d.precio.toFixed(1);
+    document.getElementById('reloj').innerText = d.reloj;
+    document.getElementById('box').className = 'card ' + d.tipo;
+    document.getElementById('senal').innerText = d.senal;
+    document.getElementById('det').innerText = d.detalle;
+    document.getElementById('pre').innerText = d.preaviso;
+    const html = (d.avisos || new Array()).slice(0, 8).map(function(a) {
+      return '<div class="item"><strong>' + a.titulo + '</strong><br>' + a.hora + ' • ' + a.subtitulo + '</div>';
+    }).join('');
+    document.getElementById('avisos').innerHTML = html || 'Sin alertas aún.';
+  } catch (e) {}
+}
+setInterval(tick, 5000);
+tick();
+</script></body></html>"""
 def escuchar_comandos_telegram():
     ultimo_id = 0
     while True:
@@ -784,6 +879,14 @@ def escuchar_comandos_telegram():
                         wt = ESTADO["wins_5m"] + ESTADO["wins_15m"]
                         lt = ESTADO["loss_5m"] + ESTADO["loss_15m"]
                         eft = round((wt / (wt + lt)) * 100, 1) if (wt + lt) > 0 else 0.0
+                        lineas_m = list()
+                        for m in MOTORES_BASE:
+                            st = ESTADO["motores_stats"].get(m, {"w": 0, "l": 0})
+                            tot = st["w"] + st["l"]
+                            pct = round((st["w"] / tot) * 100, 1) if tot > 0 else 0.0
+                            corto = m.split(" ", 1)[0]
+                            lineas_m.append(f"{corto}: {st['w']}W/{st['l']}L ({pct}%)")
+                        resumen_motores = "\n".join(lineas_m)
                         enviar_tg_directo(
                             f"📊 ESTADO • ARRAIZ MOISÉS PRO\n━━━━━━━━━━━━━━━━━━━━━━━━\n"
                             f"⚙️ Motor: {estado_txt} (Uptime: {formato_uptime()})\n"
@@ -791,7 +894,8 @@ def escuchar_comandos_telegram():
                             f"✅ Conf. Caja: {ESTADO['confirmacion']} | 🛑 Inval: {ESTADO['invalidacion']}\n"
                             f"🏆 Racha 5M: {racha_5m}\n"
                             f"⚪ Racha 15M: {racha_15m}\n"
-                            f"📈 Global: {wt}W y {lt}L ({eft}%)"
+                            f"📈 Global: {wt}W y {lt}L ({eft}%)\n"
+                            f"🧩 Motores hoy:\n{resumen_motores}"
                         )
         except Exception:
             time.sleep(5)
@@ -816,6 +920,11 @@ def ping():
 def index():
     return render_template_string(HTML_PANEL)
 
+@app.route("/lite")
+@requires_auth
+def lite():
+    return render_template_string(HTML_LIGERO)
+
 @app.route("/api/datos")
 @requires_auth
 def api_datos():
@@ -823,6 +932,7 @@ def api_datos():
         return jsonify(obtener_datos_binance(request.args.get("tf", "5m")))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
 @app.route("/api/test_tg")
 @requires_auth
 def api_test_tg():
